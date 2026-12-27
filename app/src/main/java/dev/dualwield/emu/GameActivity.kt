@@ -17,19 +17,14 @@ import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.Display
-import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import java.io.File
@@ -92,14 +87,16 @@ class GameActivity : Activity() {
         val p = Store.prefs(this)
         if (p.getBoolean("driver_trial", false)) {
             // The previous start with a custom driver never reached a stable picture.
-            Driver.select(this, Driver.SYSTEM)
+            Driver.crashed(this, sys)
             p.edit().putBoolean("driver_trial", false).commit()
-            onNativeEvent(EV_MESSAGE, "The last start crashed, so DualWield switched to the system graphics driver.")
+            onNativeEvent(EV_MESSAGE, "The last start crashed, so ${sys.label} now uses the system graphics driver.")
         }
-        val (driverDir, driverName) = Driver.resolve(this)
+        val (driverDir, driverName) = Driver.resolve(this, sys)
         if (driverName.isNotEmpty()) Store.prefs(this).edit().putBoolean("driver_trial", true).commit()
 
         val options = LinkedHashMap(sys.defaults)
+        // Without a working Turnip the Vulkan renderer stays black on Adreno, so draw on the CPU instead.
+        if (sys == Sys.N64 && driverName.isEmpty() && Driver.isAdreno()) options["mupen64plus-rdp-plugin"] = "angrylion|parallel"
         for ((k, v) in p.all) if (k.startsWith("opt_${sys.id}/")) options[k.substringAfter('/')] = v.toString()
         val libs = applicationInfo.nativeLibraryDir
         Native.start(this, sys.ordinal, arrayOf(
@@ -134,31 +131,26 @@ class GameActivity : Activity() {
 
     private inner class BottomScreen(display: Display) : Presentation(this, display) {
         private lateinit var surface: SurfaceView
-        private lateinit var panel: View
-        private lateinit var status: TextView
-        private var fastButton: View? = null
+        private lateinit var panel: NowPlaying
 
         override fun onCreate(state: Bundle?) {
             super.onCreate(state)
-            window!!.apply {
-                // Touch works, but the controller stays with the game on the main screen.
-                addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-                attributes = attributes.apply {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-                decorView.setBackgroundColor(Color.BLACK)
-                decorView.setPadding(0, 0, 0, 0)
-            }
+            window!!.lowerScreen()
             surface = SurfaceView(context).apply {
                 holder.setFormat(PixelFormat.RGBX_8888)
                 holder.addCallback(SurfaceLink(1))
                 setOnTouchListener { _, e -> touch(1, e) }
             }
-            panel = buildPanel(context)
+            panel = NowPlaying(context, Store.Game(rom, sys), object : NowPlaying.Actions {
+                override fun stateFile(slot: Int) = this@GameActivity.stateFile(slot)
+                override fun save(slot: Int) { this@GameActivity.slot = slot; saveState() }
+                override fun load(slot: Int) { this@GameActivity.slot = slot; loadState() }
+                override fun menu() = showMenu()
+                override fun fast() = toggleFast()
+                override fun swap() = toggleSwap()
+            })
             setContentView(FrameLayout(context).apply { setBackgroundColor(Color.BLACK); addView(surface); addView(panel) })
             setCancelable(false)
-            hideBars(window!!)
             refresh()
             tick()
         }
@@ -167,36 +159,17 @@ class GameActivity : Activity() {
             val game = sys == Sys.NDS || swap
             surface.visibility = if (game) View.VISIBLE else View.GONE
             panel.visibility = if (game) View.GONE else View.VISIBLE
-            fastButton?.isSelected = fast
+            panel.refresh(fast)
         }
 
         private fun tick() {
             if (!isShowing && bottom !== this && bottom != null) return
-            status.text = "%.0f fps   ·   Slot %d".format(Native.fps(), slot)
+            panel.fps(Native.fps())
             if (!closing) ui.postDelayed({ if (bottom === this) tick() }, 1000)
         }
-
-        private fun buildPanel(c: Context) = LinearLayout(c).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = AeroBackground(c.resources.displayMetrics.density)
-            setPadding(c.dp(24), c.dp(24), c.dp(24), c.dp(24))
-            addView(TextView(c).apply {
-                text = rom.nameWithoutExtension; textSize = 20f; gravity = Gravity.CENTER; maxLines = 2
-                setTextColor(INK)
-            })
-            status = TextView(c).apply { textSize = 14f; gravity = Gravity.CENTER; setTextColor(INK_MUTED); setPadding(0, c.dp(4), 0, c.dp(16)) }
-            addView(status)
-            fun row(vararg v: View) = addView(LinearLayout(c).apply {
-                v.forEach { addView(it, LinearLayout.LayoutParams(0, c.dp(64), 1f).apply { setMargins(c.dp(6), c.dp(6), c.dp(6), c.dp(6)) }) }
-            })
-            row(c.pill("Save state") { saveState() }, c.pill("Load state") { loadState() })
-            row(c.pill("Next slot") { slot = slot % 5 + 1; status.text = "Slot $slot" },
-                c.pill("Fast forward") { toggleFast() }.also { fastButton = it })
-            row(c.pill("Swap screens") { toggleSwap() }, c.pill("Menu") { showMenu() })
-            row(c.pill("Controls") { if (!menuOpen && !controlsOpen && !closing) showControls() })
-        }
     }
+
+    private fun nextSlot() { slot = slot % 5 + 1 }
 
     // ------------------------------------------------------------ actions
 
@@ -213,9 +186,9 @@ class GameActivity : Activity() {
     }
 
     private fun toggleFast() { fast = !fast; Native.setFastForward(fast); bottom?.refresh() }
-    private fun stateFile() = File(Store.states(sys), "${rom.nameWithoutExtension}.state$slot").path
-    private fun saveState() = Native.saveState(stateFile())
-    private fun loadState() = Native.loadState(stateFile())
+    private fun stateFile(n: Int = slot) = File(Store.states(sys), "${rom.nameWithoutExtension}.state$n")
+    private fun saveState() = Native.saveState(stateFile().path)
+    private fun loadState() = Native.loadState(stateFile().path)
 
     private fun showMenu(selected: Int = 0) {
         if (menuOpen || controlsOpen || closing) return
@@ -226,7 +199,7 @@ class GameActivity : Activity() {
             MenuItem("Resume", null, "play") {},
             MenuItem("Save state", "Slot $slot", "save", ::saveState),
             MenuItem("Load state", "Slot $slot", "load", ::loadState),
-            MenuItem("Change slot", "$slot of 5", "slot") { slot = slot % 5 + 1; reopen(3) },
+            MenuItem("Change slot", "$slot of 5", "slot") { nextSlot(); reopen(3) },
             MenuItem("Fast forward", if (fast) "On" else "Off", "fast", ::toggleFast),
         )
         val open = selected
@@ -242,7 +215,7 @@ class GameActivity : Activity() {
         items += MenuItem("${sys.label} settings", null, "gear") { showOptions() }
         items += MenuItem("Restart game", null, "restart") { Native.reset() }
         items += MenuItem("Quit game", null, "quit") { shutdown() }
-        dialog(rom.nameWithoutExtension, items, open)
+        dialog(Store.cleanTitle(rom.nameWithoutExtension), items, open)
     }
 
     private fun reopen(at: Int) { ui.post { showMenu(at) } }
@@ -341,7 +314,7 @@ class GameActivity : Activity() {
         if (type == EV_RUNNING) Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
         ui.post {
             when (type) {
-                EV_MESSAGE -> toast(text)
+                EV_MESSAGE -> { toast(text); bottom?.refresh() }
                 EV_CORE_EXIT -> shutdown()
                 EV_RUMBLE -> rumble(text.toIntOrNull() ?: 0)
                 EV_FATAL -> {
@@ -414,18 +387,7 @@ class GameActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun hideBars(w: android.view.Window = window) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            w.setDecorFitsSystemWindows(false)
-            w.insetsController?.apply {
-                hide(WindowInsets.Type.systemBars())
-                systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        } else @Suppress("DEPRECATION") {
-            w.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        }
-    }
+    private fun hideBars() = window.hideBars()
 
     companion object {
         const val ACTION_STOP = "dev.dualwield.emu.STOP"

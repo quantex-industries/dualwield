@@ -1,18 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Keep in step with Ui.kt and AeroBackground. -->
-    <color name="bg">#D9F3FC</color>
-    <color name="bg_top">#9EDCF6</color>
-    <color name="bg_bottom">#A6E07E</color>
-    <color name="card">#F2FBFF</color>
-    <color name="accent">#00558C</color>
-    <style name="DualWield" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+    <!-- Keep in step with Ui.kt. -->
+    <color name="bg">#000000</color>
+    <color name="accent">#FF5C7A</color>
+    <style name="DualWield" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:colorAccent">@color/accent</item>
-        <item name="android:statusBarColor">@color/bg_top</item>
-        <item name="android:navigationBarColor">@color/bg_bottom</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
     <style name="DualWield.Game">
         <item name="android:windowBackground">@android:color/black</item>

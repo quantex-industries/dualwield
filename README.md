@@ -6,7 +6,7 @@ A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and ot
 
 *Captured in an Android emulator set to the Thor's two screen sizes, running the homebrew game [Traffic Escape DS](https://github.com/Warioware64/Traffic-Escape-DS).*
 
-> **Status:** early. DS and GBA were tested in an Android emulator. PS2, N64 gameplay, the Turnip driver and performance have not been verified on a real Thor yet. No games or BIOS files are included.
+> **Status:** early. DS and GBA were tested in an Android emulator. PS2 runs on a real Thor. The N64 driver change in 0.1.3 still needs confirming on one. No games or BIOS files are included.
 
 | System | Core | Rendering |
 |---|---|---|
@@ -15,10 +15,12 @@ A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and ot
 | N64 | Mupen64Plus-Next + ParaLLEl-RDP | Vulkan, 2x by default |
 | PS2 | ARMSX2 (PCSX2 for ARM64) | Vulkan, 2x by default |
 
-- DS: top screen on the main display, touch screen on the lower one. Other systems get a control panel on the lower screen, or can be swapped onto it.
+- The library uses both screens: games on top, the selected one on the lower screen.
+- DS: top screen on the main display, touch screen on the lower one.
+- One-screen games: the lower screen shows portrait art, logo, details, save slots and a star rating. These come from files already on the device; nothing is downloaded. Artwork is read from iiSU's media folder and ES-DE's `downloaded_media`; texts and ratings from ES-DE's `gamelist.xml`, also when it sits in the ROM folder. iiSU keeps the texts it scrapes itself in private storage, which other apps cannot read. Your own covers go in `/sdcard/DualWield/covers/<system>/<file name>.png`.
 - Controls: one remappable layout for every system, with shortcuts for the menu, save states and fast forward. "Test buttons and sticks" shows what the controller sends. For games that ignore the sticks, the left stick can also work as the D-pad.
 - PS2 BIOS: add a `.bin`, `.zip` or `.7z` dumped from your own console in Settings.
-- Graphics driver: bundled Mesa Turnip for Adreno 6xx/7xx through libadrenotools, the system driver, or any AdrenoTools package. If a start crashes with a custom driver, the next one uses the system driver.
+- Graphics driver: bundled Mesa Turnip for Adreno 6xx/7xx through libadrenotools, the system driver, or any AdrenoTools package. N64 has its own choice and its own bundled Turnip build, because ParaLLEl-RDP stays black on Adreno 740 with others. If a start crashes with a custom driver, that system uses the system driver next time.
 - Files live in `/sdcard/DualWield`: `saves`, `states`, and `system/pcsx2/bios` for a PS2 BIOS dumped from your own console.
 
 ## Launching from a frontend
@@ -41,4 +43,4 @@ Libretro nightlies are rolling builds. `scripts/SHA256SUMS` records the ones las
 
 ## License
 
-GPL-3.0. Cores and drivers keep their own licenses: melonDS DS (GPL-3.0), mGBA (MPL-2.0), Mupen64Plus-Next (GPL-2.0), ARMSX2 (GPL-3.0), Mesa Turnip (MIT), libadrenotools (BSD-2-Clause).
+GPL-3.0. Cores and drivers keep their own licenses: melonDS DS (GPL-3.0), mGBA (MPL-2.0), Mupen64Plus-Next (GPL-2.0), ARMSX2 (GPL-3.0), Mesa Turnip (MIT), libadrenotools (BSD-2-Clause). The Inter typeface is under the SIL Open Font License (`licenses/Inter-OFL.txt`).

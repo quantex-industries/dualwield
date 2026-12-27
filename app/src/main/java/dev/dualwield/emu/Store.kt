@@ -48,7 +48,23 @@ object Store {
 
     fun extraFolders(c: Context): Set<String> = prefs(c).getStringSet("folders", emptySet())!!
 
-    data class Game(val file: File, val system: Sys) { val title get() = file.nameWithoutExtension }
+    data class Game(val file: File, val system: Sys) { val title = cleanTitle(file.nameWithoutExtension) }
+
+    /** "Some_Game (USA) [!]" becomes "Some Game". */
+    fun cleanTitle(name: String): String =
+        name.replace(Regex("\\s*[(\\[][^)\\]]*[)\\]]"), "").replace('_', ' ').trim().ifEmpty { name }
+
+    /** The user's star ratings by path. A file of its own, because only the game process writes it. */
+    fun ratings(c: Context) = c.getSharedPreferences("ratings", Context.MODE_PRIVATE)!!
+
+    /** Paths of played games with the time, newest first. */
+    fun recent(c: Context): Map<String, Long> = prefs(c).getString("recent", "")!!.lines()
+        .mapNotNull { l -> l.substringBefore('\t').toLongOrNull()?.let { l.substringAfter('\t') to it } }.toMap()
+
+    fun played(c: Context, file: File) {
+        val all = listOf(file.path to System.currentTimeMillis()) + recent(c).filterKeys { it != file.path }.toList()
+        prefs(c).edit().putString("recent", all.take(24).joinToString("\n") { "${it.second}\t${it.first}" }).commit()
+    }
 
     fun scan(c: Context): List<Game> {
         val names = setOf("roms", "rom", "games", "emulation")
@@ -145,10 +161,27 @@ object Store {
 object Driver {
     const val SYSTEM = "system"
     const val TURNIP = "turnip"
+    /** ParaLLEl-RDP gives a black or striped picture on the stock Adreno 740 driver and on Turnip 26.0.0 R8; T30 draws it. */
+    const val TURNIP_N64 = "turnip_n64"
     const val CUSTOM = "custom"
+    private const val CRASHED = "driver_crashed"
 
-    fun selected(c: Context) = Store.prefs(c).getString("driver", TURNIP)!!
-    fun select(c: Context, id: String) { Store.prefs(c).edit().putString("driver", id).commit() }
+    private fun key(s: Sys?) = if (s == Sys.N64) "driver_n64" else "driver"
+
+    /** N64 has its own choice; every other system shares one. */
+    fun selected(c: Context, s: Sys? = null) = Store.prefs(c).getString(key(s), if (s == Sys.N64) TURNIP_N64 else TURNIP)!!
+
+    fun select(c: Context, id: String, s: Sys? = null) {
+        val crashed = Store.prefs(c).getStringSet(CRASHED, emptySet())!!.filter { (it == Sys.N64.id) != (s == Sys.N64) }.toSet()
+        Store.prefs(c).edit().putString(key(s), id).putStringSet(CRASHED, crashed).commit()
+    }
+
+    /** After a crash only that system falls back to the system driver, until a driver is chosen again. */
+    fun crashed(c: Context, s: Sys) {
+        Store.prefs(c).edit().putStringSet(CRASHED, Store.prefs(c).getStringSet(CRASHED, emptySet())!! + s.id).commit()
+    }
+
+    fun isAdreno() = Native.gpuName().contains(Regex("Adreno.*\\b[67]\\d\\d"))
 
     // dlopen refuses libraries on shared storage, so drivers live in private app storage.
     private fun dir(c: Context, id: String) = File(c.filesDir, "drivers/$id")
@@ -172,12 +205,15 @@ object Driver {
     }
 
     /** Directory and library name to load, or two empty strings for the system driver. */
-    fun resolve(c: Context): Pair<String, String> {
-        val id = selected(c)
-        if (id == SYSTEM || !Native.gpuName().contains(Regex("Adreno.*\\b[67]\\d\\d"))) return "" to ""
-        if (id == TURNIP && name(c, TURNIP) == null) c.assets.open("turnip.zip").use { install(c, TURNIP, it) }
+    fun resolve(c: Context, s: Sys): Pair<String, String> {
+        val none = "" to ""
+        val id = selected(c, s)
+        if (id == SYSTEM || s.id in Store.prefs(c).getStringSet(CRASHED, emptySet())!! || !isAdreno()) return none
+        if (id == TURNIP_N64 && Build.VERSION.SDK_INT < 30) return none
+        val asset = when (id) { TURNIP -> "turnip.zip"; TURNIP_N64 -> "turnip_n64.zip"; else -> null }
+        if (asset != null && name(c, id) == null) c.assets.open(asset).use { install(c, id, it) }
         val d = dir(c, id)
-        val lib = runCatching { JSONObject(File(d, "meta.json").readText()).getString("libraryName") }.getOrNull() ?: return "" to ""
+        val lib = runCatching { JSONObject(File(d, "meta.json").readText()).getString("libraryName") }.getOrNull() ?: return none
         return "${d.path}/" to File(lib).name
     }
 }

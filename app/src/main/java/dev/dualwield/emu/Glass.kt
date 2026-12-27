@@ -6,22 +6,18 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -47,9 +43,6 @@ import kotlin.math.sin
  */
 class MenuItem(val label: String, val value: String? = null, val icon: String? = null, val action: () -> Unit)
 
-/** State-aware glass background for list rows. It has a small built-in margin, so rows can touch. */
-fun Context.glassCard(): Drawable = GlassDrawable(resources.displayMetrics.density, GlassDrawable.Kind.CARD)
-
 /** The frosted panel behind [glassMenu]. INK and INK_MUTED are readable on it over any picture. */
 fun Context.glassPanel(): Drawable = GlassDrawable(resources.displayMetrics.density, GlassDrawable.Kind.PANEL)
 
@@ -69,7 +62,7 @@ fun Activity.glassMenu(
         setPadding(dp(10), dp(4), dp(10), dp(12))
     }
     val density = resources.displayMetrics.density
-    val icons = items.map { item -> item.icon?.takeIf { it in IconDrawable.NAMES }?.let { IconDrawable(it, density) } }
+    val icons = items.map { item -> item.icon?.takeIf { it in IconDrawable.NAMES }?.let { IconDrawable(it, ACCENT) } }
     val iconColumn = icons.any { it != null }
     val rows = items.mapIndexed { i, item ->
         LinearLayout(this).apply {
@@ -78,14 +71,9 @@ fun Activity.glassMenu(
             setPadding(dp(14), dp(7), dp(16), dp(7))
             background = GlassDrawable(density, GlassDrawable.Kind.ROW)
             if (iconColumn) addView(ImageView(context).apply { setImageDrawable(icons[i]) },
-                LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(14) })
-            addView(TextView(context).apply {
-                text = item.label; textSize = 17f; setTextColor(INK); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            if (item.value != null) addView(TextView(context).apply {
-                text = item.value; textSize = 15f; setTextColor(INK_MUTED); gravity = Gravity.END
-                maxLines = 2; ellipsize = TextUtils.TruncateAt.END; maxWidth = dp(200)
-            }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
+                LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(16) })
+            addView(label(item.label, 16f, 500, lines = 2), LinearLayout.LayoutParams(0, -2, 1f))
+            if (item.value != null) addView(label(item.value, 14f, 400, INK_MUTED, 2).apply { gravity = Gravity.END; maxWidth = dp(200) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
             setOnClickListener { dialog.close(item.action) }
             keepFocusInTouchMode()
         }.also { column.addView(it, LinearLayout.LayoutParams(-1, -2)) }
@@ -121,8 +109,8 @@ fun Activity.glassMessage(
     val dialog = GlassDialog(this, 520) {}
     dialog.cancelled = onCancel
     dialog.header(title, null)
-    val scroll = dialog.scroller(TextView(this).apply {
-        this.text = text; textSize = 16f; setTextColor(INK); setLineSpacing(0f, 1.15f)
+    val scroll = dialog.scroller(label(text, 15f, 400, lines = Int.MAX_VALUE).apply {
+        setLineSpacing(0f, 1.25f)
         setPadding(dp(24), dp(4), dp(24), dp(12))
     })
     val ok = pill(positive) { dialog.close(onPositive) }.apply { isSelected = true }
@@ -179,14 +167,11 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
     private var armed = 0
 
     fun header(title: String, subtitle: String?) {
-        panel.addView(TextView(host).apply {
-            text = title; textSize = 21f; setTextColor(INK); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(host.dp(24), host.dp(16), host.dp(24), host.dp(if (subtitle == null) 10 else 0))
+        panel.addView(host.label(title, 24f, 700, lines = 2).apply {
+            setPadding(host.dp(24), host.dp(22), host.dp(24), host.dp(if (subtitle == null) 12 else 0))
         })
-        if (subtitle != null) panel.addView(TextView(host).apply {
-            text = subtitle; textSize = 14f; setTextColor(INK_MUTED); maxLines = 3; ellipsize = TextUtils.TruncateAt.END
-            setPadding(host.dp(24), host.dp(2), host.dp(24), host.dp(10))
+        if (subtitle != null) panel.addView(host.label(subtitle, 14f, 400, INK_MUTED, 3).apply {
+            setPadding(host.dp(24), host.dp(8), host.dp(24), host.dp(12))
         })
     }
 
@@ -227,11 +212,12 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             if (Build.VERSION.SDK_INT >= 31 && host.windowManager.isCrossWindowBlurEnabled) {
                 flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                blurBehindRadius = host.dp(18)
+                blurBehindRadius = host.dp(26)
                 blurred = true
+                panel.background.level = 1
             }
         }
-        root.setBackgroundColor(if (blurred) 0x40042A44 else 0x73042A44)
+        root.setBackgroundColor(if (blurred) 0x40000000 else 0x80000000.toInt())
         matchBars()
         // Not focusable while it is added, otherwise the system bars can flash over an immersive game.
         w.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
@@ -333,257 +319,81 @@ private class GlassPanel(c: Context, private val maxWidth: Int) : LinearLayout(c
 
 // ---------------------------------------------------------------- drawables
 
-/** Rounded glass: vertical tint, glossy upper part, bright edge. Shaders change only with bounds or state. */
+/** Smoked glass for menus and capsules: a tint, a light rim, and a white fill for the main action. */
 internal class GlassDrawable(private val density: Float, private val kind: Kind) : Drawable() {
-    enum class Kind { PILL, CARD, ROW, PANEL }
+    enum class Kind { PILL, ROW, PANEL }
 
-    private class Look(val top: Int, val bottom: Int, val gloss: Int, val ring: Boolean = false)
-
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-    private val gloss = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-    private val shade = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x2E04314F }
-    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * density }
-    private val outer = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.5f * density; color = INK }
-    private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = -1 }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f * density }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.5f * density }
     private val body = RectF()
-    private val shadow = RectF()
-    private val shine = RectF()
     private val line = RectF()
-    private val innerLine = RectF()
     private var radius = 0f
-    private var look: Look? = restLook()
-
-    private fun restLook() = when (kind) {
-        Kind.PILL -> PILL
-        Kind.CARD -> CARD_REST
-        Kind.ROW -> null
-        Kind.PANEL -> PANEL
-    }
-
-    private fun lookFor(focused: Boolean, pressed: Boolean, selected: Boolean): Look? = when {
-        kind == Kind.PANEL -> PANEL
-        kind == Kind.PILL && selected -> if (pressed) ON_PRESSED else if (focused) ON_FOCUSED else ON
-        pressed -> if (focused) PRESSED_FOCUSED else PRESSED
-        // ListView marks the row under the D-pad as selected, not focused.
-        focused || (kind == Kind.CARD && selected) -> FOCUSED
-        else -> restLook()
-    }
+    private var focused = false
+    private var pressed = false
+    private var selected = false
 
     override fun isStateful() = kind != Kind.PANEL
 
     override fun onStateChange(state: IntArray): Boolean {
-        var focused = false; var pressed = false; var selected = false
-        for (s in state) when (s) {
-            android.R.attr.state_focused -> focused = true
-            android.R.attr.state_pressed -> pressed = true
-            android.R.attr.state_selected -> selected = true
-        }
-        val next = lookFor(focused, pressed, selected)
-        if (next === look) return false
-        look = next
-        build()
+        focused = android.R.attr.state_focused in state
+        pressed = android.R.attr.state_pressed in state
+        selected = android.R.attr.state_selected in state
         invalidateSelf()
         return true
     }
 
-    override fun onBoundsChange(b: Rect) = build()
+    /** Level 1: the picture behind the panel is blurred, so the panel can be clearer. */
+    override fun onLevelChange(level: Int): Boolean { invalidateSelf(); return true }
 
-    private fun build() {
-        val k = look ?: return
-        val b = bounds
-        if (b.isEmpty) return
-        val d = density
-        val mx = if (kind == Kind.CARD) 3 * d else if (kind == Kind.PANEL) 0f else 2 * d
-        val my = if (kind == Kind.CARD) 4 * d else mx
-        body.set(b.left + mx, b.top + my, b.right - mx, b.bottom - my)
-        val max = when (kind) { Kind.PILL -> 22f; Kind.PANEL -> 28f; else -> 16f } * d
-        radius = min(max, body.height() / 2)
-        shadow.set(body); shadow.offset(0f, 1.5f * d)
-        fill.shader = LinearGradient(0f, body.top, 0f, body.bottom, k.top, k.bottom, Shader.TileMode.CLAMP)
-        shine.set(body); shine.inset(2 * d, 2 * d)
-        shine.bottom = shine.top + min(body.height() * 0.46f, 44 * d)
-        // The gloss keeps a fifth of its strength at its lower end, which gives the crisp aqua edge.
-        val low = (k.gloss and 0xFFFFFF) or (((k.gloss ushr 24) / 5) shl 24)
-        gloss.shader = LinearGradient(0f, shine.top, 0f, shine.bottom, k.gloss, low, Shader.TileMode.CLAMP)
-        line.set(body); line.inset(0.75f * d, 0.75f * d)
-        edge.shader = LinearGradient(0f, body.top, 0f, body.bottom, 0xFFFFFFFF.toInt(), 0x73FFFFFF, Shader.TileMode.CLAMP)
-        innerLine.set(body); innerLine.inset(2.6f * d, 2.6f * d)
+    override fun onBoundsChange(b: Rect) {
+        val m = if (kind == Kind.PANEL) 0f else 2 * density
+        body.set(b.left + m, b.top + m, b.right - m, b.bottom - m)
+        radius = min(when (kind) { Kind.PILL -> 99f; Kind.PANEL -> 32f; Kind.ROW -> 18f } * density, body.height() / 2)
+        rim.shader = LinearGradient(body.left, body.top, body.left + body.width() * 0.4f, body.bottom,
+            intArrayOf(0x8CFFFFFF.toInt(), 0x1FFFFFFF, 0x47FFFFFF), null, Shader.TileMode.CLAMP)
     }
 
     override fun draw(c: Canvas) {
-        val k = look ?: return
-        val d = density
-        if (kind == Kind.PILL || kind == Kind.CARD) c.drawRoundRect(shadow, radius, radius, shade)
+        fill.color = when (kind) {
+            Kind.PANEL -> if (level == 1) 0xB81C1C1E.toInt() else 0xF51C1C1E.toInt()
+            Kind.ROW -> if (pressed) 0x47FFFFFF else if (focused) 0x2EFFFFFF else 0
+            Kind.PILL -> if (selected) (if (pressed) 0xFFD5D5DA.toInt() else -1) else if (pressed) 0x59FFFFFF else 0x2EFFFFFF
+        }
         c.drawRoundRect(body, radius, radius, fill)
-        val r = min(radius - 2 * d, shine.height() / 2)
-        c.drawRoundRect(shine, r, r, gloss)
-        if (k.ring) {
-            c.drawRoundRect(innerLine, radius - 2.6f * d, radius - 2.6f * d, inner)
-            c.drawRoundRect(line, radius - 0.75f * d, radius - 0.75f * d, outer)
-        } else c.drawRoundRect(line, radius - 0.75f * d, radius - 0.75f * d, edge)
+        if (kind == Kind.PILL && focused) {
+            ring.color = if (selected) ACCENT else -1
+            outline(c, ring)
+        } else if (kind != Kind.ROW || focused) outline(c, rim)
+    }
+
+    private fun outline(c: Canvas, p: Paint) {
+        val w = p.strokeWidth / 2
+        line.set(body); line.inset(w, w)
+        c.drawRoundRect(line, radius - w, radius - w, p)
     }
 
     override fun setAlpha(a: Int) {}
     override fun setColorFilter(f: ColorFilter?) {}
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
-
-    private companion object {
-        val PANEL = Look(0xE6F4FCFF.toInt(), 0xE6D9F0FA.toInt(), 0x8CFFFFFF.toInt())
-        val PILL = Look(0xFAF4FCFF.toInt(), 0xF0B9E3F5.toInt(), 0xCCFFFFFF.toInt())
-        val CARD_REST = Look(0xBFFFFFFF.toInt(), 0x80EAF8FF.toInt(), 0x80FFFFFF.toInt())
-        val FOCUSED = Look(0xFFA6E8FF.toInt(), 0xFF74D2F7.toInt(), 0x8CFFFFFF.toInt(), true)
-        val PRESSED = Look(0xFF7CD0F2.toInt(), 0xFF7CD0F2.toInt(), 0x40FFFFFF)
-        val PRESSED_FOCUSED = Look(0xFF7CD0F2.toInt(), 0xFF7CD0F2.toInt(), 0x40FFFFFF, true)
-        // White text sits on these, so the gloss stays faint.
-        val ON = Look(0xFF0864A2.toInt(), 0xFF0A72B0.toInt(), 0x1FFFFFFF)
-        val ON_FOCUSED = Look(0xFF0864A2.toInt(), 0xFF0A72B0.toInt(), 0x1FFFFFFF, true)
-        val ON_PRESSED = Look(0xFF004B80.toInt(), 0xFF00558C.toInt(), 0x1AFFFFFF, true)
-    }
 }
 
-/** Sky, light ribbons, soft bubbles and green hills. Everything is light, so INK and INK_MUTED stay readable. */
-class AeroBackground(private val density: Float) : Drawable() {
-    private val sky = Paint(Paint.DITHER_FLAG)
-    private val back = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-    private val front = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-    private val ribbonPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-    // Unit-circle shaders, scaled by the canvas for every bubble.
-    private val glow = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-        shader = RadialGradient(0f, 0f, 1f, 0x99FFFFFF.toInt(), 0x00FFFFFF, Shader.TileMode.CLAMP)
-    }
-    private val bubble = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-        shader = RadialGradient(0f, 0f, 1f, intArrayOf(0x1AFFFFFF, 0x2EFFFFFF, 0x8CFFFFFF.toInt(), 0x33FFFFFF),
-            floatArrayOf(0f, 0.7f, 0.95f, 1f), Shader.TileMode.CLAMP)
-    }
-    private val hillBack = Path()
-    private val hillFront = Path()
-    private val ribbon = Path()
-
-    override fun onBoundsChange(b: Rect) {
-        if (b.isEmpty) return
-        val l = b.left.toFloat(); val t = b.top.toFloat(); val r = b.right.toFloat(); val e = b.bottom.toFloat()
-        val w = r - l; val h = e - t
-        sky.shader = LinearGradient(0f, t, 0f, e, intArrayOf(SKY_TOP, 0xFFD2F2FD.toInt(), 0xFFEFFCFF.toInt(), 0xFFC9F3E6.toInt()),
-            floatArrayOf(0f, 0.45f, 0.75f, 1f), Shader.TileMode.CLAMP)
-        ribbonPaint.shader = LinearGradient(l, 0f, r, 0f, intArrayOf(0x00FFFFFF, 0x73FFFFFF, 0x1AFFFFFF), null, Shader.TileMode.CLAMP)
-        ribbon.apply {
-            rewind()
-            moveTo(l, t + h * 0.62f)
-            cubicTo(l + w * 0.3f, t + h * 0.30f, l + w * 0.6f, t + h * 0.75f, r, t + h * 0.22f)
-            lineTo(r, t + h * 0.36f)
-            cubicTo(l + w * 0.62f, t + h * 0.84f, l + w * 0.32f, t + h * 0.44f, l, t + h * 0.70f)
-            close()
-        }
-        back.shader = LinearGradient(0f, t + h * 0.80f, 0f, e, 0xFFC4F0C0.toInt(), 0xFFA9E6B4.toInt(), Shader.TileMode.CLAMP)
-        hillBack.apply {
-            rewind()
-            moveTo(l, t + h * 0.93f)
-            cubicTo(l + w * 0.25f, t + h * 0.92f, l + w * 0.55f, t + h * 0.78f, r, t + h * 0.84f)
-            lineTo(r, e); lineTo(l, e); close()
-        }
-        front.shader = LinearGradient(0f, t + h * 0.85f, 0f, e, 0xFFCDF3A6.toInt(), HILL_BOTTOM, Shader.TileMode.CLAMP)
-        hillFront.apply {
-            rewind()
-            moveTo(l, t + h * 0.86f)
-            cubicTo(l + w * 0.30f, t + h * 0.84f, l + w * 0.55f, t + h * 0.97f, r, t + h * 0.95f)
-            lineTo(r, e); lineTo(l, e); close()
-        }
-    }
-
-    override fun draw(c: Canvas) {
-        val b = bounds
-        if (b.isEmpty) return
-        c.drawRect(b, sky)
-        disc(c, b.left + b.width() * 0.82f, b.top + b.height() * 0.05f, b.width() * 0.38f, glow)
-        c.drawPath(ribbon, ribbonPaint)
-        c.drawPath(hillBack, back)
-        c.drawPath(hillFront, front)
-        var i = 0
-        while (i < BUBBLES.size) {
-            val x = b.left + b.width() * BUBBLES[i]
-            val y = b.top + b.height() * BUBBLES[i + 1]
-            val r = BUBBLES[i + 2] * density
-            if (BUBBLES[i + 3] > 0) {
-                disc(c, x, y, r, bubble)
-                disc(c, x - r * 0.36f, y - r * 0.42f, r * 0.34f, glow)
-            } else disc(c, x, y, r, glow)
-            i += 4
-        }
-    }
-
-    private fun disc(c: Canvas, x: Float, y: Float, r: Float, p: Paint) {
-        val s = c.save()
-        c.translate(x, y)
-        c.scale(r, r)
-        c.drawCircle(0f, 0f, 1f, p)
-        c.restoreToCount(s)
-    }
-
-    override fun setAlpha(a: Int) {}
-    override fun setColorFilter(f: ColorFilter?) {}
-    @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.OPAQUE
-
-    private companion object {
-        const val SKY_TOP = 0xFF9EDCF6.toInt()      // also bg_top in styles.xml
-        const val HILL_BOTTOM = 0xFFA6E07E.toInt()  // also bg_bottom in styles.xml
-        // x and y as fractions, radius in dp, 1 for a bubble with a rim or 0 for a soft light
-        val BUBBLES = floatArrayOf(
-            0.08f, 0.20f, 46f, 1f, 0.16f, 0.36f, 18f, 1f, 0.04f, 0.52f, 26f, 0f, 0.27f, 0.10f, 30f, 0f,
-            0.38f, 0.24f, 12f, 1f, 0.55f, 0.14f, 22f, 1f, 0.70f, 0.32f, 54f, 0f, 0.93f, 0.30f, 38f, 1f,
-            0.86f, 0.48f, 14f, 1f, 0.97f, 0.62f, 60f, 0f, 0.78f, 0.74f, 28f, 1f, 0.62f, 0.86f, 12f, 1f,
-            0.22f, 0.78f, 34f, 1f, 0.12f, 0.90f, 16f, 1f, 0.45f, 0.66f, 40f, 0f, 0.90f, 0.90f, 20f, 1f,
-        )
-    }
-}
-
-/** A glossy coloured orb with a white symbol, drawn from paths on a 24 by 24 grid. */
-internal class IconDrawable(private val name: String, private val density: Float) : Drawable() {
-    private val orb = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-    private val gloss = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = density; color = 0xB3FFFFFF.toInt() }
+/** A line symbol in one colour, drawn from paths on a 24 by 24 grid. */
+internal class IconDrawable(private val name: String, color: Int) : Drawable() {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = -1; style = Paint.Style.STROKE; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        this.color = color; style = Paint.Style.STROKE; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
-    private val solid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1 }
+    private val solid = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
     private val lines = Path()
     private val shapes = Path()
-    private val shine = RectF()
-    private val size = (34 * density).toInt()
 
     init { shape() }
 
-    override fun getIntrinsicWidth() = size
-    override fun getIntrinsicHeight() = size
-
-    override fun onBoundsChange(b: Rect) {
-        if (b.isEmpty) return
-        val base = when (name) {
-            "play", "check" -> 0xFF2C8A35.toInt()
-            "fast", "restart" -> 0xFFC05F00.toInt()
-            "quit" -> 0xFFC93A32.toInt()
-            "swap", "picture", "scale" -> 0xFF00838F.toInt()
-            else -> 0xFF0B74BA.toInt()
-        }
-        val t = b.top.toFloat(); val h = b.height().toFloat(); val w = b.width().toFloat()
-        orb.shader = LinearGradient(0f, t, 0f, t + h, base, lighter(base), Shader.TileMode.CLAMP)
-        shine.set(b.left + w * 0.17f, t + h * 0.05f, b.right - w * 0.17f, t + h * 0.48f)
-        gloss.shader = LinearGradient(0f, shine.top, 0f, shine.bottom, 0x80FFFFFF.toInt(), 0x0DFFFFFF, Shader.TileMode.CLAMP)
-    }
-
-    private fun lighter(c: Int): Int {
-        fun up(v: Int) = v + (255 - v) / 5
-        return Color.rgb(up(Color.red(c)), up(Color.green(c)), up(Color.blue(c)))
-    }
-
     override fun draw(c: Canvas) {
         val b = bounds
         if (b.isEmpty) return
-        val r = min(b.width(), b.height()) / 2f
-        c.drawCircle(b.exactCenterX(), b.exactCenterY(), r, orb)
-        c.drawOval(shine, gloss)
-        c.drawCircle(b.exactCenterX(), b.exactCenterY(), r - density / 2, rim)
         val s = c.save()
-        val k = r * 2 * 0.62f / 24f
+        val k = min(b.width(), b.height()) / 24f
         c.translate(b.exactCenterX() - 12 * k, b.exactCenterY() - 12 * k)
         c.scale(k, k)
         c.drawPath(lines, stroke)
@@ -660,6 +470,11 @@ internal class IconDrawable(private val name: String, private val density: Float
                 line(8.5f, 12f, 15.5f, 12f)
             }
             "info" -> { dot(12f, 6f, 1.7f); line(12f, 11f, 12f, 19f) }
+            "pause" -> { shapes.addRoundRect(6f, 5f, 10f, 19f, 1.4f, 1.4f, Path.Direction.CW); shapes.addRoundRect(14f, 5f, 18f, 19f, 1.4f, 1.4f, Path.Direction.CW) }
+            "shuffle" -> {
+                line(3f, 7f, 7f, 7f, 16f, 17f, 21f, 17f); line(3f, 17f, 7f, 17f, 9.5f, 14.2f); line(13.5f, 9.8f, 16f, 7f, 21f, 7f)
+                line(18.5f, 4.5f, 21f, 7f, 18.5f, 9.5f); line(18.5f, 14.5f, 21f, 17f, 18.5f, 19.5f)
+            }
             "check" -> line(5f, 12.5f, 10f, 17.5f, 19f, 7f)
             "remap" -> {
                 line(4f, 8f, 19f, 8f); line(16f, 5f, 19f, 8f, 16f, 11f)
@@ -675,6 +490,6 @@ internal class IconDrawable(private val name: String, private val density: Float
     companion object {
         private val PINS = floatArrayOf(9.5f, 14.5f)
         val NAMES = setOf("play", "save", "load", "slot", "fast", "swap", "picture", "scale", "gear", "restart", "quit",
-            "driver", "gamepad", "folder", "chip", "link", "info", "check", "pad", "remap")
+            "driver", "gamepad", "folder", "chip", "link", "info", "check", "pad", "remap", "pause", "shuffle")
     }
 }

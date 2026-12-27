@@ -16,6 +16,10 @@ if [ "$ABI" = arm64-v8a ]; then
   # Mesa Turnip for Adreno 6xx/7xx, AdrenoTools package format
   curl -fL --retry 3 -o app/src/main/assets/turnip.zip \
     https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/Turnip_v26.0.0_R8.zip
+  # ParaLLEl-RDP needs a build with working 8/16-bit storage: libretro/RetroArch#19955 tested this one on the Thor
+  curl -fL --retry 3 -o app/src/main/assets/turnip_n64.zip \
+    https://github.com/MrPurple666/purple-turnip/releases/download/vturnip_mrpurple_T30-toasted.adpkg/turnip_mrpurple_T30-toasted.adpkg.zip
+  echo "f65b2d3353fd4aa7190bb5426b94468e99ffea7a58a830bc0c4651db89353227 *app/src/main/assets/turnip_n64.zip" | sha256sum -c
   # Runtime data the PS2 core requires (fonts, shaders, game database)
   git clone -q --depth 1 --filter=blob:none --sparse https://github.com/ARMSX2/ARMSX2 "$TMP/armsx2-src"
   git -C "$TMP/armsx2-src" sparse-checkout set --cone bin/resources

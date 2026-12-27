@@ -51,7 +51,7 @@ class LaunchActivity : Activity() {
         } ?: error("DualWield could not open that game file.")
         val sys = Sys.byId(intent.getStringExtra("system")) ?: Sys.detectForLaunch(file)
             ?: error("DualWield could not tell which system ${file.name} is for.")
-        start(this, file, sys)
+        start(this, file.canonicalFile, sys) // /sdcard and /storage/emulated/0 are the same place
     }
 
     companion object {
@@ -60,6 +60,7 @@ class LaunchActivity : Activity() {
             if (sys == Sys.PS2 && !Bios.prepare(a))
                 error("PS2 games need a BIOS dumped from your own console. Add it in DualWield > Settings.")
             stopRunning(a)
+            Store.played(a, file)
             val i = Intent(a, GameActivity::class.java)
                 .putExtra("path", file.path).putExtra("system", sys.name)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

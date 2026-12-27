@@ -119,6 +119,7 @@ std::vector<uint32_t> convert;
 std::vector<uint8_t> romData, sramShadow;
 Clock::time_point lastPresent{};
 uint64_t frameCount = 0, shownFrames = 0;
+unsigned lastW = 0, lastH = 0;
 
 void emit(int type, const std::string& text) {
     if (!gVm || !gActivity) return;
@@ -441,6 +442,10 @@ void videoRefresh(const void* data, unsigned w, unsigned h, size_t pitch) {
     std::vector<Region> regions[2];
     if (vk.hasWindow(0) || vk.hasWindow(1)) buildLayout(regions, w, h);
     const Filter filter = (Filter)filterMode.load();
+    if (w != lastW || h != lastH) {  // a 1x1 or 50x16 picture means the N64 renderer has nothing to show
+        LOGI("Core picture %ux%u, %s", w, h, data == RETRO_HW_FRAME_BUFFER_VALID ? "Vulkan" : "software");
+        lastW = w; lastH = h;
+    }
     shownFrames++;
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
         vk.presentHardware(w, h, regions, filter == Filter::Nearest ? filter : Filter::Smooth);

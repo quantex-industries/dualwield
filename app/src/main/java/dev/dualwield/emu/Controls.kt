@@ -228,8 +228,8 @@ private abstract class InputDialog(a: Activity, title: String, text: String, hin
                 gravity = Gravity.CENTER
                 background = a.glassPanel()
                 setPadding(a.dp(40), a.dp(28), a.dp(40), a.dp(28))
-                fun line(s: String, size: Float, color: Int) = TextView(a).apply {
-                    this.text = s; textSize = size; setTextColor(color); gravity = Gravity.CENTER; setPadding(0, a.dp(4), 0, a.dp(4))
+                fun line(s: String, size: Float, color: Int) = a.label(s, size, if (size > 20) 700 else 400, color, 14).apply {
+                    gravity = Gravity.CENTER; setPadding(0, a.dp(5), 0, a.dp(5))
                 }.also(::addView)
                 line(title, 24f, INK)
                 second = line(text, 17f, INK)

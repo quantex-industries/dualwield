@@ -47,11 +47,13 @@ object Iisu {
     }
 
     /** Every iiSU data folder: the usual one, and those on a storage location the user chose. */
-    private fun find(c: Context): List<File> = Store.volumes(c).flatMap { v ->
+    fun homes(c: Context): List<File> = Store.volumes(c).flatMap { v ->
         listOf(File(v, "Android/media/com.iisulauncher/iiSULauncher")) +
             v.walkTopDown().maxDepth(4).onEnter { it.name != "Android" && !it.name.startsWith(".") }
                 .filter { it.isDirectory && it.name.equals("iiSULauncher", true) }
-    }.map { File(it, "Emuladores") }.filter { File(it, "emuladores.json").isFile }.distinctBy { it.canonicalPath }
+    }.filter { it.isDirectory }.distinctBy { it.canonicalPath }
+
+    private fun find(c: Context): List<File> = homes(c).map { File(it, "Emuladores") }.filter { File(it, "emuladores.json").isFile }
 
     /** Replaces [file] in one step, so iiSU never sees half a list. */
     private fun replace(file: File, text: String) {

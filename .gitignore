@@ -7,6 +7,7 @@ local.properties
 # fetched by scripts/fetch_cores.sh
 app/src/main/jniLibs/
 app/src/main/assets/turnip.zip
+app/src/main/assets/turnip_n64.zip
 app/src/main/assets/pcsx2_resources.zip
 dist/
 *.log

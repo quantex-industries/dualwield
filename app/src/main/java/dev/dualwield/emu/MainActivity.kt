@@ -2,135 +2,378 @@ package dev.dualwield.emu
 
 import android.app.Activity
 import android.content.Intent
+import android.app.Presentation
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.animation.OvershootInterpolator
+import android.widget.AdapterView
 import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.widget.GridView
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.TextView
 import java.io.File
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
+    private class Tab(val name: String, val title: String, val system: Sys?, val recent: Boolean = false)
+    private val tabs = listOf(Tab("Recent", "Recently Played", null, true), Tab("All", "Library", null), Tab("DS", "Nintendo DS", Sys.NDS),
+        Tab("GBA", "Game Boy Advance", Sys.GBA), Tab("N64", "Nintendo 64", Sys.N64), Tab("PS2", "PlayStation 2", Sys.PS2))
     private var games = listOf<Store.Game>()
     private var shown = listOf<Store.Game>()
-    private var tab: Sys? = null
-    private lateinit var list: ListView
+    private var recent = mapOf<String, Long>()
+    private var current: Store.Game? = null
+    private var tab = 1
+    private var scanning = false
+    private var resumed = false
+    private var iisuPending = false
+
+    private lateinit var grid: GridView
+    private lateinit var title: TextView
+    private lateinit var count: TextView
+    private lateinit var bar: GlassTabs
+    private lateinit var mini: View
+    private lateinit var miniCover: CoverView
+    private lateinit var miniTitle: TextView
+    private lateinit var blank: View
     private lateinit var empty: TextView
     private lateinit var action: TextView
-    private lateinit var tabs: LinearLayout
-    private var scanning = false
-    private var iisuPending = false
+    private var lower: LowerScreen? = null
+    private val displays by lazy { getSystemService(DisplayManager::class.java) }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val pad = dp(16)
-        tabs = LinearLayout(this)
-        list = ListView(this).apply {
-            divider = null
-            dividerHeight = dp(8)
-            selector = android.graphics.drawable.ColorDrawable(0)
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
+        else @Suppress("DEPRECATION") { window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION }
+        val side = dp(28)
+        grid = GridView(this).apply {
+            numColumns = GridView.AUTO_FIT
+            columnWidth = dp(136)
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            horizontalSpacing = dp(18)
+            verticalSpacing = dp(20)
+            selector = ColorDrawable(0)
             clipToPadding = false
-            setPadding(0, dp(8), 0, dp(24))
-            adapter = rows
-            setOnItemClickListener { _, _, i, _ -> play(shown[i]) }
+            clipChildren = false
+            isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(22))
+            overScrollMode = View.OVER_SCROLL_NEVER
+            adapter = tiles
+            setOnItemClickListener { _, _, i, _ -> show(shown[i]); play(shown[i]) }
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) { shown.getOrNull(i)?.let(::show) }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
         }
-        empty = TextView(this).apply { setTextColor(INK_MUTED); textSize = 16f; gravity = Gravity.CENTER; setPadding(pad, pad * 2, pad, pad) }
-        action = pill("") {}
-        setContentView(LinearLayout(this).apply {
+        empty = label("", 16f, 400, INK_MUTED, 6).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.25f) }
+        action = pill("") {}.apply { isSelected = true }
+        blank = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
-            background = AeroBackground(resources.displayMetrics.density)
-            setPadding(pad, pad, pad, 0)
-            addView(tabs)
-            addView(empty)
-            addView(action, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
-            addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+            gravity = Gravity.CENTER
+            addView(empty, LinearLayout.LayoutParams(dp(420), -2))
+            addView(action, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(20) })
+        }
+        title = label("", 34f, 800)
+        count = label("", 14f, 500, INK_MUTED)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.BOTTOM
+                setPadding(side, dp(18), side, dp(4))
+                addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(count)
+            })
+            addView(FrameLayout(context).apply {
+                clipChildren = true
+                addView(grid, FrameLayout.LayoutParams(-1, -1))
+                addView(blank, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(70) })
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        val backdrop = Backdrop(this).apply { setBackgroundColor(BG); addView(content) }
+
+        bar = GlassTabs(this, backdrop, tabs.map { it.name }) { select(it) }
+        miniCover = CoverView(this, 8)
+        miniTitle = label("", 14f, 600, lines = 2)
+        mini = LiquidGlass(this, backdrop).apply {
+            isFocusable = true
+            contentDescription = "Play"
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), 0, dp(16), 0)
+                addView(miniCover, LinearLayout.LayoutParams(dp(38), dp(38)))
+                addView(miniTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10); marginEnd = dp(8) })
+                addView(ImageView(context).apply { setImageDrawable(IconDrawable("play", INK)) }, LinearLayout.LayoutParams(dp(22), dp(22)))
+            }, FrameLayout.LayoutParams(-1, -1))
+            setOnClickListener { current?.let(::play) }
+        }
+        val gear = glassButton(backdrop, "gear", "Settings", 54, focus = true) { settings() }
+        val wide = resources.configuration.screenWidthDp >= 640
+        val dock = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            clipChildren = false; clipToPadding = false
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+            if (wide) addView(mini, LinearLayout.LayoutParams(0, dp(54), 1f).apply { marginEnd = dp(10) })
+            addView(bar, LinearLayout.LayoutParams(-2, dp(54)).apply { marginEnd = dp(10) })
+            addView(gear)
+        }
+        val bottom = if (wide) dock else LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false; clipToPadding = false
+            addView(mini, LinearLayout.LayoutParams(-1, dp(54)).apply { setMargins(dp(16), dp(12), dp(16), 0) })
+            addView(HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; isFillViewport = true; addView(dock) })
+        }
+        grid.setPadding(side, dp(14), side, dp(if (wide) 92 else 150))
+        setContentView(FrameLayout(this).apply {
+            clipChildren = false
+            addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+            addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            setOnApplyWindowInsetsListener { _, insets ->
+                val i = safeArea(insets)
+                content.setPadding(i.left, i.top, i.right, 0)
+                bottom.setPadding(if (wide) dp(16) + i.left else i.left, dp(if (wide) 12 else 0), if (wide) dp(16) + i.right else i.right, i.bottom + dp(if (wide) 14 else 0))
+                insets
+            }
         })
-        fun tab(label: String, s: Sys?) = tabs.addView(pill(label) { select(s) }.apply { tag = s ?: "all" }, tabParams())
-        tab("All", null)
-        tab("DS", Sys.NDS); tab("GBA", Sys.GBA); tab("N64", Sys.N64); tab("PS2", Sys.PS2)
-        tabs.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        tabs.addView(pill("Settings") { settings() }, tabParams())
-        select(null)
+        displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        select(tab)
+        grid.requestFocus()
     }
 
-    private fun tabParams() = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+    private fun safeArea(insets: WindowInsets): Rect =
+        if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).let { Rect(it.left, it.top, it.right, it.bottom) }
+        else @Suppress("DEPRECATION") Rect(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        syncLower()
         refresh()
         if (iisuPending && Store.hasAccess(this)) { iisuPending = false; addToIisu() }
     }
 
-    private fun select(s: Sys?) {
-        tab = s
-        for (i in 0 until tabs.childCount) tabs.getChildAt(i).let { it.isSelected = it.tag == (s ?: "all") }
-        show()
+    override fun onStop() {
+        resumed = false
+        syncLower()   // the game or the frontend may want that screen
+        super.onStop()
     }
 
-    /** L1/R1 switch tabs. */
+    override fun onDestroy() { displays.unregisterDisplayListener(displayListener); super.onDestroy() }
+
+    // ------------------------------------------------------------ second screen
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) = syncLower()
+        override fun onDisplayRemoved(id: Int) = syncLower()
+        override fun onDisplayChanged(id: Int) {}
+    }
+
+    private fun syncLower() {
+        val mine = display?.displayId ?: Display.DEFAULT_DISPLAY
+        val target = if (!resumed) null
+            else displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull { it.displayId != mine }
+        if (target?.displayId != lower?.display?.displayId) {
+            lower?.dismiss()
+            lower = target?.let { t -> runCatching { LowerScreen(t).also { it.show() } }.getOrNull() }
+        }
+        // With one screen, the player shrinks into the bar at the bottom.
+        mini.visibility = if (lower != null) View.GONE else View.VISIBLE
+        lower?.show(current)
+    }
+
+    /** The chosen game as a music player: artwork, title, play. Touch only; the controller stays with the library. */
+    private inner class LowerScreen(display: Display) : Presentation(this, display) {
+        private lateinit var cover: CoverView
+        private lateinit var name: TextView
+        private lateinit var detail: TextView
+        private lateinit var controls: View
+        private lateinit var art: View
+
+        override fun onCreate(state: Bundle?) {
+            super.onCreate(state)
+            window!!.lowerScreen()
+            val c = context
+            cover = CoverView(c, 26)
+            name = c.label("", 30f, 800, lines = 2).apply { gravity = Gravity.CENTER }
+            detail = c.label("", 16f, 500, INK_MUTED).apply { gravity = Gravity.CENTER }
+            val backdrop = Backdrop(c)
+            val m = c.resources.displayMetrics
+            val size = minOf(m.widthPixels * 0.5f, m.heightPixels * 0.46f).toInt()
+            art = FrameLayout(c).apply { elevation = c.dp(18).toFloat(); outlineProvider = cover.outlineProvider; addView(cover) }
+            controls = LinearLayout(c).apply {
+                gravity = Gravity.CENTER
+                clipChildren = false; clipToPadding = false
+                fun add(v: View, gap: Int) = addView(v, LinearLayout.LayoutParams(v.layoutParams.width, v.layoutParams.height).apply { setMargins(c.dp(gap), 0, c.dp(gap), 0) })
+                add(c.glassButton(backdrop, "shuffle", "Surprise me", 58) { shuffle() }, 16)
+                add(c.glassButton(backdrop, "play", "Play", 78, solid = true) { current?.let(::play) }, 16)
+                add(c.glassButton(backdrop, "gear", "Settings", 58) { settings() }, 16)
+            }
+            setContentView(FrameLayout(c).apply {
+                addView(backdrop)
+                addView(LinearLayout(c).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    clipChildren = false; clipToPadding = false
+                    setPadding(c.dp(24), c.dp(16), c.dp(24), c.dp(16))
+                    addView(art, LinearLayout.LayoutParams(size, size))
+                    addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(22) })
+                    addView(detail, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(6) })
+                    addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(24) })
+                })
+            })
+            setCancelable(false)
+        }
+
+        fun show(g: Store.Game?) {
+            art.visibility = if (g == null) View.GONE else View.VISIBLE
+            controls.visibility = art.visibility
+            name.text = g?.title ?: "DualWield"
+            detail.text = if (g == null) "Your games will show up here" else listOfNotNull(g.system.label, recent[g.file.path]?.let(::ago)).joinToString("  ·  ")
+            cover.show(g)
+        }
+
+        fun change(g: Store.Game) {
+            show(g)
+            art.scaleX = 0.94f; art.scaleY = 0.94f
+            art.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(OvershootInterpolator(1.6f)).start()
+        }
+    }
+
+    private fun ago(t: Long): String {
+        val days = ((System.currentTimeMillis() - t) / 86_400_000L).toInt()
+        return when { days <= 0 -> "Played today"; days == 1 -> "Played yesterday"; days < 60 -> "Played $days days ago"; else -> "Played a while ago" }
+    }
+
+    private fun shuffle() {
+        val pick = shown.filter { it != current }.randomOrNull() ?: return
+        grid.smoothScrollToPosition(shown.indexOf(pick))
+        grid.setSelection(shown.indexOf(pick))
+        show(pick)
+    }
+
+    // ------------------------------------------------------------ library
+
+    private fun select(i: Int) {
+        tab = i
+        bar.pick(i)
+        show()
+        grid.setSelection(0)
+        shown.firstOrNull()?.let(::show)
+    }
+
+    /** L1/R1 switch tabs, X picks a random game, Start opens settings. */
     override fun onKeyDown(code: Int, e: KeyEvent): Boolean {
-        val step = when (code) { KeyEvent.KEYCODE_BUTTON_R1 -> 1; KeyEvent.KEYCODE_BUTTON_L1 -> -1; else -> return super.onKeyDown(code, e) }
-        val order = listOf(null) + Sys.entries
-        select(order[(order.indexOf(tab) + step + order.size) % order.size])
+        when (code) {
+            KeyEvent.KEYCODE_BUTTON_R1 -> select((tab + 1) % tabs.size)
+            KeyEvent.KEYCODE_BUTTON_L1 -> select((tab + tabs.size - 1) % tabs.size)
+            KeyEvent.KEYCODE_BUTTON_X -> if (e.repeatCount == 0) shuffle()
+            KeyEvent.KEYCODE_BUTTON_START -> if (e.repeatCount == 0) settings()
+            else -> return super.onKeyDown(code, e)
+        }
         return true
     }
 
     private fun refresh() {
+        recent = Store.recent(this)
         if (!Store.hasAccess(this)) { show(); return }
         if (scanning) return
         scanning = true
         show()
         thread {
             Store.prepareFolders()
+            Media.forget()
             val found = runCatching { Store.scan(this) }.getOrDefault(emptyList())
-            runOnUiThread { games = found; scanning = false; show() }
+            runOnUiThread {
+                games = found; scanning = false; show()
+                val last = current?.let { c -> found.firstOrNull { it.file == c.file } } ?: shown.maxByOrNull { recent[it.file.path] ?: 0L }
+                current = null
+                if (last != null) { show(last); grid.setSelection(maxOf(0, shown.indexOf(last))) } else lower?.show(null)
+            }
         }
     }
 
+    /** Makes a game the current one, on both screens. */
+    private fun show(g: Store.Game) {
+        if (g == current) return
+        current = g
+        miniTitle.text = g.title
+        miniCover.show(g)
+        lower?.change(g)
+    }
+
     private fun show() {
-        shown = games.filter { tab == null || it.system == tab }
-        rows.notifyDataSetChanged()
+        val t = tabs[tab]
+        shown = if (t.recent) games.filter { it.file.path in recent }.sortedByDescending { recent[it.file.path] }
+            else games.filter { t.system == null || it.system == t.system }
+        title.text = t.title
+        count.text = if (shown.isEmpty()) "" else if (shown.size == 1) "1 game" else "${shown.size} games"
+        tiles.notifyDataSetChanged()
         val access = Store.hasAccess(this)
-        val blank = !access || shown.isEmpty()
-        empty.visibility = if (blank) View.VISIBLE else View.GONE
-        action.visibility = if (blank && !scanning) View.VISIBLE else View.GONE
-        list.visibility = if (blank) View.GONE else View.VISIBLE
+        val none = !access || shown.isEmpty()
+        blank.visibility = if (none) View.VISIBLE else View.GONE
+        grid.visibility = if (none) View.INVISIBLE else View.VISIBLE
+        action.visibility = if (none && !scanning && !(access && t.recent)) View.VISIBLE else View.GONE
         if (!access) {
             empty.text = "DualWield needs access to your files to find games and keep saves in the DualWield folder."
             action.text = "Allow file access"
             action.setOnClickListener { requestAccess() }
         } else {
-            empty.text = if (scanning) "Looking for games…"
-                else "No ${tab?.label ?: ""} games found. DualWield looks in ROMs folders on internal storage and the SD card.".replace("  ", " ")
+            empty.text = when {
+                scanning -> "Looking for games…"
+                t.recent -> "Games you play will show up here."
+                else -> "No ${t.system?.label ?: ""} games found. DualWield looks in ROMs folders on internal storage and the SD card.".replace("  ", " ")
+            }
             action.text = "Add a game folder"
             action.setOnClickListener { pickFolder() }
         }
     }
 
-    private val rows = object : BaseAdapter() {
+    /** Artwork with its title below. The chosen one lifts forward. */
+    private inner class Tile : LinearLayout(this@MainActivity) {
+        val cover = CoverView(context, 14)
+        val name = context.label("", 13f, 600).apply { setPadding(dp(2), dp(9), 0, 0) }
+        val system = context.label("", 12f, 400, INK_MUTED).apply { setPadding(dp(2), dp(3), 0, 0) }
+        private val ring = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setStroke(dp(3), INK) }
+
+        init { orientation = VERTICAL; addView(cover, LayoutParams(-1, -2)); addView(name); addView(system) }
+
+        override fun setSelected(on: Boolean) {
+            if (on == isSelected) return
+            super.setSelected(on)
+            cover.foreground = if (on) ring else null
+            translationZ = if (on) 1f else 0f
+            val k = if (on) 1.07f else 1f
+            animate().scaleX(k).scaleY(k).setDuration(200).setInterpolator(OvershootInterpolator(if (on) 2f else 0f)).start()
+        }
+    }
+
+    private val tiles = object : BaseAdapter() {
         override fun getCount() = shown.size
         override fun getItem(i: Int) = shown[i]
         override fun getItemId(i: Int) = i.toLong()
-        override fun getView(i: Int, old: View?, parent: ViewGroup): View {
-            val row = old as? LinearLayout ?: LinearLayout(this@MainActivity).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = glassCard()
-                addView(TextView(context).apply { setTextColor(INK); textSize = 17f; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(TextView(context).apply { setTextColor(INK_MUTED); textSize = 13f })
-            }
-            (row.getChildAt(0) as TextView).text = shown[i].title
-            (row.getChildAt(1) as TextView).text = shown[i].system.id.uppercase()
-            return row
+        override fun getView(i: Int, old: View?, parent: ViewGroup): View = (old as? Tile ?: Tile()).apply {
+            val g = shown[i]
+            cover.show(g)
+            name.text = g.title
+            system.text = g.system.label
         }
     }
 
@@ -141,17 +384,18 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ settings
 
     private fun settings(selected: Int = 0) {
-        val driver = Driver.name(this, Driver.selected(this)) ?: "Mesa Turnip (bundled)"
+        val driver = driverLabel(null)
         glassMenu("Settings", listOf(
             MenuItem("Controls", "All systems", "remap") { controlsMenu { settings(0) } },
             MenuItem("PS2 BIOS", null, "chip", ::biosMenu),
-            MenuItem("Graphics driver", driver, "driver", ::chooseDriver),
+            MenuItem("Graphics driver", driver, "driver") { chooseDriver(null) },
+            MenuItem("N64 graphics driver", driverLabel(Sys.N64), "driver") { chooseDriver(Sys.N64) },
             MenuItem("Add DualWield to iiSU", null, "link", ::addToIisu),
             MenuItem("Add a game folder", null, "folder", ::pickFolder),
             MenuItem("Licenses", null, "info") {
                 message("Licenses", "DualWield is free software under the GNU GPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
                     "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3).\n" +
-                    "Graphics: Mesa Turnip (MIT), libadrenotools (BSD 2-Clause).")
+                    "Graphics: Mesa Turnip (MIT), libadrenotools (BSD 2-Clause).\nFont: Inter (SIL Open Font License 1.1).")
             },
         ), selected = selected)
     }
@@ -194,14 +438,24 @@ class MainActivity : Activity() {
         thread { val m = Iisu.install(this); runOnUiThread { message("iiSU", m) } }
     }
 
-    private fun chooseDriver() {
-        val gpu = Native.gpuName().ifEmpty { "Unknown GPU" }
-        val now = Driver.selected(this)
-        fun item(label: String, id: String) = MenuItem(label, null, if (id == now) "check" else null) { Driver.select(this, id); settings(2) }
-        val items = mutableListOf(item("Mesa Turnip for Adreno 6xx/7xx (bundled)", Driver.TURNIP), item("System driver", Driver.SYSTEM))
+    private fun driverLabel(s: Sys?) = when (val id = Driver.selected(this, s)) {
+        Driver.TURNIP -> "Mesa Turnip 26.0"
+        Driver.TURNIP_N64 -> "Mesa Turnip T30"
+        else -> Driver.name(this, id) ?: "System driver"
+    }
+
+    private var driverFor: Sys? = null
+
+    private fun chooseDriver(s: Sys?) {
+        val now = Driver.selected(this, s)
+        fun item(label: String, id: String, note: String? = null) =
+            MenuItem(label, note, if (id == now) "check" else null) { Driver.select(this, id, s); settings(if (s == null) 2 else 3) }
+        val items = mutableListOf(
+            if (s == Sys.N64) item("Mesa Turnip T30", Driver.TURNIP_N64, "Recommended") else item("Mesa Turnip 26.0", Driver.TURNIP, "Recommended"),
+            item("System driver", Driver.SYSTEM, if (s == Sys.N64) "CPU drawing, slower" else null))
         Driver.name(this, Driver.CUSTOM)?.let { items += item(it, Driver.CUSTOM) }
-        items += MenuItem("Install a driver package", ".zip", "folder") { pickFile(REQ_DRIVER) }
-        glassMenu("Graphics driver", items, gpu)
+        items += MenuItem("Install a driver package", ".zip", "folder") { driverFor = s; pickFile(REQ_DRIVER) }
+        glassMenu(if (s == null) "Graphics driver" else "N64 graphics driver", items, Native.gpuName().ifEmpty { "Unknown GPU" })
     }
 
     private fun message(title: String, text: String) {
@@ -243,7 +497,7 @@ class MainActivity : Activity() {
                     }
                     REQ_DRIVER -> {
                         contentResolver.openInputStream(uri)!!.use { Driver.install(this, Driver.CUSTOM, it) }
-                        Driver.select(this, Driver.CUSTOM)
+                        Driver.select(this, Driver.CUSTOM, driverFor)
                     }
                 }
             }.exceptionOrNull()
