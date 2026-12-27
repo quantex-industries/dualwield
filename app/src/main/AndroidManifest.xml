@@ -51,5 +51,9 @@
             android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
             android:theme="@style/DualWield.Game"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|touchscreen|colorMode" />
+
+        <!-- Only reachable through the share sheet, for the one log file the user shares. -->
+        <provider android:name=".LogProvider" android:authorities="${applicationId}.logs"
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

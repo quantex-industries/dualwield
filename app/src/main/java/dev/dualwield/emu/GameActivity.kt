@@ -44,6 +44,7 @@ class GameActivity : Activity() {
     private var resumed = false
     private var closing = false
     private var controlsOpen = false
+    @Volatile private var wideCode: String? = null
     private lateinit var input: InputMapper
 
     override fun onCreate(state: Bundle?) {
@@ -54,7 +55,7 @@ class GameActivity : Activity() {
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
         val p = Store.prefs(this)
         swap = p.getBoolean("swap_${sys.id}", false)
-        input = InputMapper(Controls.load(this), Controls.stickAsDpad(this), ::shortcut)
+        input = InputMapper(Controls.load(this), Controls.stickAsDpad(this, sys), ::shortcut)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = SurfaceView(this).apply {
@@ -97,12 +98,17 @@ class GameActivity : Activity() {
         val options = LinkedHashMap(sys.defaults)
         // Without a working Turnip the Vulkan renderer stays black on Adreno, so draw on the CPU instead.
         if (sys == Sys.N64 && driverName.isEmpty() && Driver.isAdreno()) options["mupen64plus-rdp-plugin"] = "angrylion|parallel"
+        options += Picture.options(this, sys)
         for ((k, v) in p.all) if (k.startsWith("opt_${sys.id}/")) options[k.substringAfter('/')] = v.toString()
+        val driver = if (driverName.isEmpty()) "system" else Driver.name(this, Driver.selected(this, sys))
+        Logs.start(this, "${sys.label}: ${rom.name}\nGraphics driver: $driver\nCore options: $options")
         val libs = applicationInfo.nativeLibraryDir
         Native.start(this, sys.ordinal, arrayOf(
             "$libs/libcore_${sys.core}.so", game.path, Store.system.path, Store.saves(sys).path, sram.path,
             "$libs/", driverDir, driverName,
         ), options.flatMap { listOf(it.key, it.value) }.toTypedArray())
+        wideCode = Picture.wideCode(this, game, sys)
+        if (Picture.wide(this)) wideCode?.let { Native.setCheat(it, true) }
     }
 
     private inner class SurfaceLink(val index: Int) : SurfaceHolder.Callback {
@@ -143,7 +149,10 @@ class GameActivity : Activity() {
             }
             panel = NowPlaying(context, Store.Game(rom, sys), object : NowPlaying.Actions {
                 override fun stateFile(slot: Int) = this@GameActivity.stateFile(slot)
-                override fun save(slot: Int) { this@GameActivity.slot = slot; saveState() }
+                override fun save(slot: Int) {
+                    this@GameActivity.slot = slot
+                    saveState()
+                }
                 override fun load(slot: Int) { this@GameActivity.slot = slot; loadState() }
                 override fun menu() = showMenu()
                 override fun fast() = toggleFast()
@@ -175,7 +184,24 @@ class GameActivity : Activity() {
 
     private fun applyDisplay() {
         val p = Store.prefs(this)
-        Native.setDisplay(p.getInt("filter", 0), p.getBoolean("integer", false), swap)
+        val wide = Picture.wide(this)
+        Native.setDisplay(p.getInt("filter", 0), p.getBoolean("integer", false), swap, wide, Picture.match(this))
+    }
+
+    private fun toggleWide() {
+        val on = !Picture.wide(this)
+        Picture.setWide(this, on)
+        applyDisplay()
+        for ((k, v) in Picture.options(this, sys)) Native.setOption(k, v)
+        wideCode?.let { Native.setCheat(it, on) }
+        if (sys == Sys.PS2 || (sys == Sys.NDS && wideCode != null && !on)) toast("Restart the game to finish the change")
+    }
+
+    private fun toggleMatch() {
+        Picture.setMatch(this, !Picture.match(this))
+        applyDisplay()
+        for ((k, v) in Picture.options(this, sys)) Native.setOption(k, v)
+        if (sys == Sys.N64) toast("Applies the next time you start the game")
     }
 
     private fun toggleSwap() {
@@ -187,7 +213,10 @@ class GameActivity : Activity() {
 
     private fun toggleFast() { fast = !fast; Native.setFastForward(fast); bottom?.refresh() }
     private fun stateFile(n: Int = slot) = File(Store.states(sys), "${rom.nameWithoutExtension}.state$n")
-    private fun saveState() = Native.saveState(stateFile().path)
+    private fun saveState() {
+        if (!swap) NowPlaying.snapshot(view, stateFile()) { bottom?.refresh() }
+        Native.saveState(stateFile().path)
+    }
     private fun loadState() = Native.loadState(stateFile().path)
 
     private fun showMenu(selected: Int = 0) {
@@ -208,8 +237,14 @@ class GameActivity : Activity() {
         items += MenuItem("Picture", filters[filter], "picture") {
             Store.prefs(this).edit().putInt("filter", (filter + 1) % 3).commit(); applyDisplay(); reopen(at)
         }
-        if (sys == Sys.NDS || sys == Sys.GBA) items += MenuItem("Whole-number scaling", if (integer) "On" else "Off", "scale") {
-            Store.prefs(this).edit().putBoolean("integer", !integer).commit(); applyDisplay(); reopen(at + 1)
+        val wide = Picture.wide(this)
+        // Says whether the game really shows more or is only stretched. PS2 patches are found inside the core.
+        val kind = when { !wide -> "Off"; sys == Sys.PS2 -> "On"; wideCode != null -> "On, wider view"; else -> "On, stretched" }
+        items += MenuItem("Widescreen (16:9)", kind, "wide") { toggleWide(); reopen(at + 1) }
+        items += MenuItem("Match screen resolution", if (Picture.match(this)) "On" else "Off", "scale") { toggleMatch(); reopen(at + 2) }
+        // Whole-number scaling needs borders, so it is only offered without widescreen.
+        if (!wide && (sys == Sys.NDS || sys == Sys.GBA)) items += MenuItem("Whole-number scaling", if (integer) "On" else "Off", "scale") {
+            Store.prefs(this).edit().putBoolean("integer", !integer).commit(); applyDisplay(); reopen(at + 3)
         }
         items += MenuItem("Controls", null, "remap", ::showControls)
         items += MenuItem("${sys.label} settings", null, "gear") { showOptions() }
@@ -224,7 +259,7 @@ class GameActivity : Activity() {
         controlsOpen = true
         updatePause()
         controlsMenu {
-            input = InputMapper(Controls.load(this), Controls.stickAsDpad(this), ::shortcut)
+            input = InputMapper(Controls.load(this), Controls.stickAsDpad(this, sys), ::shortcut)
             controlsOpen = false
             updatePause()
             hideBars()
@@ -296,7 +331,7 @@ class GameActivity : Activity() {
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
-        if (!::input.isInitialized || !e.isFromSource(InputDevice.SOURCE_JOYSTICK) || e.action != MotionEvent.ACTION_MOVE)
+        if (!::input.isInitialized || !e.isFromSource(InputDevice.SOURCE_JOYSTICK))
             return super.dispatchGenericMotionEvent(e)
         input.motion(e)
         return true
@@ -311,6 +346,9 @@ class GameActivity : Activity() {
 
     /** Called from native threads. */
     fun onNativeEvent(type: Int, text: String) {
+        // melonDS DS clears its on-screen text with blank messages, and always mentions the missing user name.
+        if (type == EV_MESSAGE && (text.isBlank() || text.startsWith("Failed to get username"))) return
+        if (type != EV_RUMBLE) Logs.add("Event $type: $text")
         if (type == EV_RUNNING) Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
         ui.post {
             when (type) {
@@ -366,6 +404,7 @@ class GameActivity : Activity() {
     private fun shutdown() {
         if (closing) return
         closing = true
+        Logs.add("Game closed at %.0f fps".format(Native.fps()))
         Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
         bottom?.dismiss()
         bottom = null

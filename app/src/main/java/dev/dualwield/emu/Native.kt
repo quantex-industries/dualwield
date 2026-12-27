@@ -14,12 +14,13 @@ object Native {
     external fun setButton(id: Int, down: Boolean)
     external fun setAxis(axis: Int, value: Float)
     external fun touch(window: Int, x: Float, y: Float, action: Int): Boolean
-    external fun setDisplay(filter: Int, integerScale: Boolean, swap: Boolean)
+    external fun setDisplay(filter: Int, integerScale: Boolean, swap: Boolean, fill: Boolean, exact: Boolean)
     external fun setFastForward(on: Boolean)
     external fun fps(): Float
     external fun reset()
     external fun saveState(path: String)
     external fun loadState(path: String)
+    external fun setCheat(code: String, on: Boolean)
     external fun setOption(key: String, value: String)
     external fun options(): String
     external fun gpuName(): String

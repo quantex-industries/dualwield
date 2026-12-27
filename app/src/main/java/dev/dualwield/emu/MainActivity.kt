@@ -199,62 +199,76 @@ class MainActivity : Activity() {
         lower?.show(current)
     }
 
-    /** The chosen game as a music player: artwork, title, play. Touch only; the controller stays with the library. */
+    /** The chosen game with its details, and play. Touch only; the controller stays with the library. */
     private inner class LowerScreen(display: Display) : Presentation(this, display) {
-        private lateinit var cover: CoverView
-        private lateinit var name: TextView
-        private lateinit var detail: TextView
-        private lateinit var controls: View
-        private lateinit var art: View
+        private lateinit var page: Page
 
         override fun onCreate(state: Bundle?) {
             super.onCreate(state)
             window!!.lowerScreen()
-            val c = context
-            cover = CoverView(c, 26)
-            name = c.label("", 30f, 800, lines = 2).apply { gravity = Gravity.CENTER }
-            detail = c.label("", 16f, 500, INK_MUTED).apply { gravity = Gravity.CENTER }
-            val backdrop = Backdrop(c)
-            val m = c.resources.displayMetrics
-            val size = minOf(m.widthPixels * 0.5f, m.heightPixels * 0.46f).toInt()
-            art = FrameLayout(c).apply { elevation = c.dp(18).toFloat(); outlineProvider = cover.outlineProvider; addView(cover) }
-            controls = LinearLayout(c).apply {
-                gravity = Gravity.CENTER
-                clipChildren = false; clipToPadding = false
-                fun add(v: View, gap: Int) = addView(v, LinearLayout.LayoutParams(v.layoutParams.width, v.layoutParams.height).apply { setMargins(c.dp(gap), 0, c.dp(gap), 0) })
-                add(c.glassButton(backdrop, "shuffle", "Surprise me", 58) { shuffle() }, 16)
-                add(c.glassButton(backdrop, "play", "Play", 78, solid = true) { current?.let(::play) }, 16)
-                add(c.glassButton(backdrop, "gear", "Settings", 58) { settings() }, 16)
-            }
-            setContentView(FrameLayout(c).apply {
-                addView(backdrop)
-                addView(LinearLayout(c).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    clipChildren = false; clipToPadding = false
-                    setPadding(c.dp(24), c.dp(16), c.dp(24), c.dp(16))
-                    addView(art, LinearLayout.LayoutParams(size, size))
-                    addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(22) })
-                    addView(detail, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(6) })
-                    addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(24) })
-                })
-            })
+            page = Page(context)
+            setContentView(page)
             setCancelable(false)
         }
 
-        fun show(g: Store.Game?) {
-            art.visibility = if (g == null) View.GONE else View.VISIBLE
-            controls.visibility = art.visibility
-            name.text = g?.title ?: "DualWield"
-            detail.text = if (g == null) "Your games will show up here" else listOfNotNull(g.system.label, recent[g.file.path]?.let(::ago)).joinToString("  ·  ")
-            cover.show(g)
+        fun show(g: Store.Game?) = page.show(g)
+        fun change(g: Store.Game) { page.show(g); page.bounce() }
+    }
+
+    /** The same page the game itself shows below, with Play in place of the in-game buttons. */
+    private inner class Page(c: android.content.Context) : GamePage(c) {
+        private val stars = Stars(c)
+        private val time = c.label("", 15f, 700)
+        private val seen = c.label("", 11f, 500, INK_MUTED)
+        private val controls: View
+
+        init {
+            controls = LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false; clipToPadding = false
+                addView(LinearLayout(c).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(LinearLayout(c).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(time)
+                        addView(seen, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(4) })
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(stars, LinearLayout.LayoutParams(0, c.dp(46), 1.1f).apply { marginStart = c.dp(14) })
+                })
+                addView(LinearLayout(c).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    clipChildren = false
+                    addView(c.glassButton(base, "shuffle", "Surprise me", 50) { shuffle() }, LinearLayout.LayoutParams(c.dp(50), c.dp(50)))
+                    addView(GlassPill(c, base, "play", "Play", solid = true) { current?.let(::play) },
+                        LinearLayout.LayoutParams(0, c.dp(50), 1f).apply { setMargins(c.dp(10), 0, c.dp(10), 0) })
+                    addView(c.glassButton(base, "gear", "Settings", 50) { settings() }, LinearLayout.LayoutParams(c.dp(50), c.dp(50)))
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(12) })
+            }
+            column.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(12) })
         }
 
-        fun change(g: Store.Game) {
-            show(g)
-            art.scaleX = 0.94f; art.scaleY = 0.94f
-            art.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(OvershootInterpolator(1.6f)).start()
+        override fun show(g: Store.Game?) {
+            controls.visibility = if (g == null) View.INVISIBLE else View.VISIBLE
+            if (g != null) {
+                @Suppress("DEPRECATION")
+                val mine = context.getSharedPreferences("ratings", MODE_MULTI_PROCESS).getFloat(g.file.path, 0f)
+                if (g.file != game?.file || mine > 0) stars.show(mine, mine > 0)
+                val s = PlayTime.seconds(context, g)
+                val at = recent[g.file.path]
+                time.text = if (s > 0) PlayTime.text(s) else if (at != null) "Played" else "New"
+                seen.text = if (at != null) ago(at) else "Not played yet"
+            }
+            super.show(g)
         }
+
+        override fun onDetails(d: GameDetails?) {
+            val g = game ?: return
+            val mine = context.getSharedPreferences("ratings", MODE_PRIVATE).getFloat(g.file.path, 0f)
+            val rating = d?.info?.rating
+            if (mine == 0f && rating != null) stars.show(rating, false)
+        }
+
+        override fun tint(color: Int) { super.tint(color); stars.tint(color) }
     }
 
     private fun ago(t: Long): String {
@@ -390,12 +404,15 @@ class MainActivity : Activity() {
             MenuItem("PS2 BIOS", null, "chip", ::biosMenu),
             MenuItem("Graphics driver", driver, "driver") { chooseDriver(null) },
             MenuItem("N64 graphics driver", driverLabel(Sys.N64), "driver") { chooseDriver(Sys.N64) },
+            MenuItem("Widescreen (16:9)", if (Picture.wide(this)) "On" else "Off", "wide") { Picture.setWide(this, !Picture.wide(this)); settings(4) },
+            MenuItem("Match screen resolution", if (Picture.match(this)) "On" else "Off", "scale") { Picture.setMatch(this, !Picture.match(this)); settings(5) },
             MenuItem("Add DualWield to iiSU", null, "link", ::addToIisu),
             MenuItem("Add a game folder", null, "folder", ::pickFolder),
+            MenuItem("Test log", if (Logs.on(this)) "On" else "Off", "info") { logMenu { settings(8) } },
             MenuItem("Licenses", null, "info") {
                 message("Licenses", "DualWield is free software under the GNU GPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
                     "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3).\n" +
-                    "Graphics: Mesa Turnip (MIT), libadrenotools (BSD 2-Clause).\nFont: Inter (SIL Open Font License 1.1).")
+                    "Graphics: Mesa Turnip (MIT), libadrenotools (BSD 2-Clause).\nFont: Inter (SIL Open Font License 1.1).\nWidescreen codes: libretro-database (CC BY-SA 4.0).")
             },
         ), selected = selected)
     }

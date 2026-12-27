@@ -1,15 +1,22 @@
 package dev.dualwield.emu
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
+import kotlin.math.max
 
 /** What is known about a game. [rating] is 0 to 5. */
 class GameInfo(
     val title: String?, val about: String?, val rating: Float?, val year: String?,
     val developer: String?, val publisher: String?, val genre: String?, val players: String?,
 )
+
+/** Everything the lower screen shows about a game besides its cover. */
+class GameDetails(val info: GameInfo?, val logo: Bitmap?, val hero: Bitmap?)
 
 /**
  * Finds artwork and texts that iiSU, ES-DE or the user already put on the device. Nothing is downloaded.
@@ -38,7 +45,21 @@ object Media {
     }
 
     /** Looks again next time, for example after the user scraped new games. */
-    fun forget() { places = null }
+    fun forget() { places = null; known.evictAll() }
+
+    private val known = LruCache<String, GameDetails>(12)
+
+    fun details(c: Context, g: Store.Game): GameDetails = known.get(g.file.path)
+        ?: GameDetails(info(c, g), logo(c, g)?.let { decode(it, 700) }, hero(c, g)?.let { decode(it, 1000) }).also { known.put(g.file.path, it) }
+
+    /** Decodes at roughly [size] pixels, because scraped pictures can be huge. */
+    private fun decode(f: File, size: Int): Bitmap? = runCatching {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, o)
+        o.inSampleSize = max(1, max(o.outWidth, o.outHeight) / size)
+        o.inJustDecodeBounds = false
+        BitmapFactory.decodeFile(f.path, o)
+    }.getOrNull()
 
     /** The console folder the game is in, then the other names in use for that console. */
     private fun consoles(g: Store.Game): List<String> =
@@ -61,6 +82,10 @@ object Media {
     fun square(c: Context, g: Store.Game) = own(g) ?: iisu(c, g, "icon") ?: esde(c, g, "covers")
     fun portrait(c: Context, g: Store.Game) = own(g) ?: esde(c, g, "covers") ?: iisu(c, g, "icon")
     fun logo(c: Context, g: Store.Game) = iisu(c, g, "title") ?: esde(c, g, "marquees")
+
+    /** A wide picture: iiSU's hero or slide, otherwise ES-DE's fan art or screenshot. */
+    fun hero(c: Context, g: Store.Game) = listOf("hero_1", "hero_0", "hero", "slide_1", "slide_0", "slide").firstNotNullOfOrNull { iisu(c, g, it) }
+        ?: esde(c, g, "fanart") ?: esde(c, g, "screenshots")
 
     /** Reads ES-DE's lists, and a gamelist.xml that other scrapers leave in the ROM folder. */
     fun info(c: Context, g: Store.Game): GameInfo? {

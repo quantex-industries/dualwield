@@ -429,6 +429,7 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
             "picture" -> {
                 box(3f, 5f, 21f, 19f, 2f); line(3.5f, 17f, 9f, 11f, 13f, 15f, 15.5f, 13f, 20.5f, 17.5f); dot(15.5f, 9f, 1.6f)
             }
+            "wide" -> { box(2f, 6f, 22f, 18f, 2f); line(8.5f, 9.5f, 6f, 12f, 8.5f, 14.5f); line(15.5f, 9.5f, 18f, 12f, 15.5f, 14.5f) }
             "scale" -> {
                 line(14f, 4f, 20f, 4f, 20f, 10f); line(20f, 4f, 13.5f, 10.5f)
                 line(10f, 20f, 4f, 20f, 4f, 14f); line(4f, 20f, 10.5f, 13.5f)
@@ -489,7 +490,7 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
 
     companion object {
         private val PINS = floatArrayOf(9.5f, 14.5f)
-        val NAMES = setOf("play", "save", "load", "slot", "fast", "swap", "picture", "scale", "gear", "restart", "quit",
+        val NAMES = setOf("play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
             "driver", "gamepad", "folder", "chip", "link", "info", "check", "pad", "remap", "pause", "shuffle")
     }
 }

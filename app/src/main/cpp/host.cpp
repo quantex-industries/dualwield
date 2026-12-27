@@ -44,10 +44,11 @@ enum Event { EV_MESSAGE = 0, EV_FATAL = 1, EV_RUNNING = 2, EV_CORE_EXIT = 3, EV_
 
 #define CORE_FNS(X) \
     X(retro_set_environment) X(retro_set_video_refresh) X(retro_set_audio_sample) \
-    X(retro_set_audio_sample_batch) X(retro_set_input_poll) X(retro_set_input_state) \
+    X(retro_set_audio_sample_batch) X(retro_set_input_poll) X(retro_set_input_state) X(retro_set_controller_port_device) \
     X(retro_init) X(retro_deinit) X(retro_get_system_info) X(retro_get_system_av_info) \
     X(retro_run) X(retro_reset) X(retro_serialize_size) X(retro_serialize) X(retro_unserialize) \
-    X(retro_load_game) X(retro_unload_game) X(retro_get_memory_data) X(retro_get_memory_size)
+    X(retro_load_game) X(retro_unload_game) X(retro_get_memory_data) X(retro_get_memory_size) \
+    X(retro_cheat_set)
 
 struct Core {
     void* lib = nullptr;
@@ -96,12 +97,13 @@ std::condition_variable cmdCv;
 std::deque<std::function<void()>> commands;
 
 std::atomic<bool> quit{false}, finished{false}, paused{false}, fastForward{false};
-std::atomic<bool> swapScreens{false}, integerScale{false};
+std::atomic<bool> swapScreens{false}, integerScale{false}, fillScreen{false}, exactScale{false};
 std::atomic<int> filterMode{0};
 std::atomic<float> measuredFps{0};
 
 std::atomic<uint32_t> buttons{0};
 std::atomic<int16_t> axes[4]{};
+std::atomic<bool> analogPolled{false};  // has the core ever read a stick?
 std::atomic<int16_t> pointerX{0}, pointerY{0};
 std::atomic<bool> pointerDown{false};
 
@@ -385,6 +387,7 @@ bool environment(unsigned cmd, void* data) {
 // ---------------------------------------------------------------- layout
 
 Rect fit(float ww, float wh, float aspect, unsigned nativeW, unsigned nativeH) {
+    if (fillScreen) return {0, 0, ww, wh};
     float w = ww, h = ww / aspect;
     if (h > wh) { h = wh; w = wh * aspect; }
     if (integerScale && nativeW && nativeH) {
@@ -473,7 +476,7 @@ void videoRefresh(const void* data, unsigned w, unsigned h, size_t pitch) {
         data = convert.data();
         pitch = (size_t)w * 4;
     }
-    vk.presentSoftware(data, w, h, pitch, regions, filter);
+    vk.presentSoftware(data, w, h, pitch, regions, filter, exactScale);
 }
 
 void audioSample(int16_t l, int16_t r) { int16_t s[2] = {l, r}; audio.push(s, 1); }
@@ -487,6 +490,7 @@ int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) 
             if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)(buttons.load() & 0xffff);
             return id < 16 ? (buttons.load() >> id) & 1 : 0;
         case RETRO_DEVICE_ANALOG:
+            if (index != RETRO_DEVICE_INDEX_ANALOG_BUTTON) analogPolled = true;
             if (index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= 1) return axes[index * 2 + id];
             if (index == RETRO_DEVICE_INDEX_ANALOG_BUTTON && id < 16) return ((buttons.load() >> id) & 1) ? 0x7fff : 0;
             return 0;
@@ -583,6 +587,7 @@ bool boot() {
                  : "The core could not load this game. The file may be damaged or unsupported.");
         return false;
     }
+    core.retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);  // a pad with sticks, as RetroArch announces it
     loadSram();
 
     if (!vk.loadDriver(cfg.hookDir, cfg.driverDir, cfg.driverName) ||
@@ -726,7 +731,14 @@ JNI(void, setButton)(JNIEnv*, jobject, jint id, jboolean down) {
 }
 
 JNI(void, setAxis)(JNIEnv*, jobject, jint axis, jfloat v) {
-    if (axis >= 0 && axis < 4) axes[axis] = (int16_t)(std::max(-1.f, std::min(1.f, v)) * 32767.f);
+    if (axis < 0 || axis >= 4) return;
+    axes[axis] = (int16_t)(std::max(-1.f, std::min(1.f, v)) * 32767.f);
+    static int logged = 0;  // UI thread only
+    static Clock::time_point last{};
+    if (std::fabs(v) < 0.5f || logged >= 6 || Clock::now() - last < std::chrono::seconds(5)) return;
+    logged++;
+    last = Clock::now();
+    LOGI("Stick axis %d is %.2f; the core %s the sticks", axis, v, analogPolled ? "reads" : "has never read");
 }
 
 JNI(jboolean, touch)(JNIEnv*, jobject, jint window, jfloat x, jfloat y, jint action) {
@@ -745,10 +757,13 @@ JNI(jboolean, touch)(JNIEnv*, jobject, jint window, jfloat x, jfloat y, jint act
     return true;
 }
 
-JNI(void, setDisplay)(JNIEnv*, jobject, jint filter, jboolean integer, jboolean swap) {
+JNI(void, setDisplay)(JNIEnv*, jobject, jint filter, jboolean integer, jboolean swap,
+                        jboolean fill, jboolean exact) {
     filterMode = filter;
     integerScale = integer;
     swapScreens = swap;
+    fillScreen = fill;
+    exactScale = exact;
 }
 
 JNI(void, setFastForward)(JNIEnv*, jobject, jboolean on) { fastForward = on; }
@@ -776,6 +791,11 @@ JNI(void, setOption)(JNIEnv* env, jobject, jstring key, jstring value) {
     std::string k = str(env, key), v = str(env, value);
     std::lock_guard<std::mutex> l(optMutex);
     for (auto& o : options) if (o.key == k && hasValue(o, v)) { o.value = v; optionsDirty = true; }
+}
+
+// Codes run every frame. The N64 core puts the old values back when one is turned off; the DS core does not.
+JNI(void, setCheat)(JNIEnv* env, jobject, jstring code, jboolean on) {
+    post([c = str(env, code), on] { core.retro_cheat_set(0, on, c.c_str()); });
 }
 
 JNI(jstring, options)(JNIEnv* env, jobject) {

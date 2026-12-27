@@ -123,7 +123,8 @@ open class LiquidGlass(c: Context, private val backdrop: Backdrop, private val c
     override fun dispatchSetPressed(pressed: Boolean) {
         super.dispatchSetPressed(pressed)
         if (!isClickable) return
-        animate().scaleX(if (pressed) 0.92f else 1f).scaleY(if (pressed) 0.92f else 1f).setDuration(if (pressed) 90 else 260)
+        val k = if (!pressed) 1f else if (width > 180 * d) 0.97f else 0.92f
+        animate().scaleX(k).scaleY(k).setDuration(if (pressed) 90 else 260)
             .setInterpolator(if (pressed) DecelerateInterpolator() else OvershootInterpolator(2.4f)).start()
     }
 
@@ -181,6 +182,23 @@ fun Context.glassButton(b: Backdrop, icon: String, name: String, size: Int, capt
         addView(button, LinearLayout.LayoutParams(dp(size), dp(size)))
         addView(label(name, 12f, 500, INK_MUTED).apply { setPadding(0, dp(10), 0, 0); gravity = Gravity.CENTER })
         tag = button
+    }
+}
+
+/** Wide glass button with a symbol and a word. */
+class GlassPill(c: Context, b: Backdrop, symbol: String, text: String, solid: Boolean = false, onClick: () -> Unit) : LiquidGlass(c, b, solid = solid) {
+    val icon = ImageView(c).apply { setImageDrawable(IconDrawable(symbol, if (solid) BG else ACCENT)) }
+    val label = c.label(text, 15f, 600, if (solid) BG else INK)
+
+    init {
+        addView(LinearLayout(c).apply {
+            gravity = Gravity.CENTER
+            addView(icon, LinearLayout.LayoutParams(c.dp(18), c.dp(18)))
+            addView(label, LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
+        }, LayoutParams(-2, -2, Gravity.CENTER))
+        contentDescription = text
+        setOnClickListener { onClick() }
+        isFocusable = false
     }
 }
 

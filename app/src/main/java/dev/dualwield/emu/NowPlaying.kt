@@ -1,34 +1,31 @@
 package dev.dualwield.emu
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
+import android.graphics.Outline
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
-import android.view.MotionEvent
+import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
-import android.view.animation.DecelerateInterpolator
-import android.widget.FrameLayout
+import android.view.ViewOutlineProvider
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import kotlin.concurrent.thread
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.sin
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * The lower screen while a one-screen game runs: portrait art on the left; logo, details, saves and rating on the right.
- * Everything is touch only. The Saves button opens a glass sheet with the save slots.
+ * The lower screen while a one-screen game runs. Everything is touch only. The Saves button opens a glass sheet with the
+ * save slots, each with a small picture of the moment it was saved.
  */
-class NowPlaying(c: Context, private val game: Store.Game, private val actions: Actions) : FrameLayout(c) {
+class NowPlaying(c: Context, private val rom: Store.Game, private val actions: Actions) : GamePage(c) {
     interface Actions {
         fun stateFile(slot: Int): File
         fun save(slot: Int)
@@ -38,223 +35,156 @@ class NowPlaying(c: Context, private val game: Store.Game, private val actions: 
         fun swap()
     }
 
-    private val base = Backdrop(c)
-    private val page = Backdrop(c)
-    private val logo = ImageView(c).apply { scaleType = ImageView.ScaleType.FIT_CENTER; adjustViewBounds = true; visibility = GONE }
-    private val title = c.label(game.title, 26f, 800, lines = 3).apply { gravity = Gravity.CENTER }
-    private val facts = c.label(game.system.label, 13f, 600, INK_MUTED, 4).apply { setLineSpacing(0f, 1.25f) }
-    private val about = c.label("", 14f, 400, INK, Int.MAX_VALUE).apply { setLineSpacing(0f, 1.32f) }
+    private val saves = GlassPill(c, base, "save", "Saves") { openSaves() }
     private val stars = Stars(c)
-    private val status = c.label("", 12f, 500, INK_MUTED)
-    private val fastButton: View
-    private var sheet: View? = null
+    private val time = c.label("", 15f, 700)
+    private val fastButton: LiquidGlass
+    private var fast = false
     private var slots: LinearLayout? = null
+    private var mine = 0f
+    private var played = PlayTime.seconds(c, rom)
+    private var stored = played
+    private var last = 0L
+    private var ticks = 0
 
     init {
-        setBackgroundColor(BG)
-        val m = c.resources.displayMetrics
-        val artW = min(m.widthPixels * 0.37f, m.heightPixels * 0.86f * Art.PORTRAIT).toInt()
-        val cover = CoverView(c, 22, portrait = true).apply { show(game) }
-        val details = LiquidGlass(c, base, 24f).apply {
-            addView(ScrollView(c).apply {
-                isVerticalScrollBarEnabled = false
-                isVerticalFadingEdgeEnabled = true
-                setFadingEdgeLength(c.dp(28))
-                overScrollMode = OVER_SCROLL_NEVER
-                isFocusable = false
-                addView(LinearLayout(c).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(c.dp(16), c.dp(15), c.dp(16), c.dp(15))
-                    addView(facts)
-                    addView(about, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(9) })
-                })
-            }, LayoutParams(-1, -1))
-        }
-        fastButton = c.glassButton(base, "fast", "Fast forward", 46) { actions.fast() }
-        val right = LinearLayout(c).apply {
-            orientation = LinearLayout.VERTICAL
+        fastButton = c.glassButton(base, "fast", "Fast forward", 46) { actions.fast() } as LiquidGlass
+        column.addView(LinearLayout(c).apply {
+            gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
-            addView(FrameLayout(c).apply {
-                addView(logo, LayoutParams(-1, -1, Gravity.CENTER))
-                addView(title, LayoutParams(-1, -2, Gravity.CENTER))
-            }, LinearLayout.LayoutParams(-1, 0, 1.05f))
-            addView(details, LinearLayout.LayoutParams(-1, 0, 2.5f).apply { topMargin = c.dp(12) })
-            addView(LinearLayout(c).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                clipChildren = false
-                addView(LiquidGlass(c, base).apply {
-                    contentDescription = "Saves"
-                    addView(LinearLayout(c).apply {
-                        gravity = Gravity.CENTER
-                        addView(ImageView(c).apply { setImageDrawable(IconDrawable("save", ACCENT)) }, LinearLayout.LayoutParams(c.dp(18), c.dp(18)))
-                        addView(c.label("Saves", 15f, 600).apply { setPadding(c.dp(8), 0, 0, 0) })
-                    }, LayoutParams(-2, -2, Gravity.CENTER))
-                    setOnClickListener { openSaves() }
-                    isFocusable = false
-                }, LinearLayout.LayoutParams(0, c.dp(46), 1f))
-                addView(stars, LinearLayout.LayoutParams(0, c.dp(46), 1.15f).apply { marginStart = c.dp(12) })
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(12) })
-            addView(LinearLayout(c).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                clipChildren = false
-                addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-                for (b in listOf(fastButton, c.glassButton(base, "swap", "Swap screens", 46) { actions.swap() },
-                    c.glassButton(base, "pause", "Menu", 46, solid = true) { actions.menu() }))
-                    addView(b, LinearLayout.LayoutParams(c.dp(46), c.dp(46)).apply { marginStart = c.dp(10) })
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(12) })
-        }
-        page.apply {
-            setBackgroundColor(BG)
+            addView(saves, LinearLayout.LayoutParams(0, c.dp(46), 1f))
+            addView(stars, LinearLayout.LayoutParams(0, c.dp(46), 1.1f).apply { marginStart = c.dp(14) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(12) })
+        column.addView(LinearLayout(c).apply {
+            gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             addView(LinearLayout(c).apply {
-                gravity = Gravity.CENTER
-                clipChildren = false
-                setPadding(c.dp(22), c.dp(18), c.dp(22), c.dp(18))
-                val artH = (artW / Art.PORTRAIT).toInt()
-                addView(cover, LinearLayout.LayoutParams(artW, artH))
-                addView(right, LinearLayout.LayoutParams(0, artH, 1f).apply { marginStart = c.dp(22) })
-            }, LayoutParams(-1, -1))
-        }
-        addView(base, LayoutParams(-1, -1))
-        addView(page, LayoutParams(-1, -1))
+                orientation = LinearLayout.VERTICAL
+                addView(time)
+                addView(c.label("Played", 11f, 500, INK_MUTED).apply { setPadding(0, c.dp(4), 0, 0) })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            for (b in listOf(fastButton, c.glassButton(base, "swap", "Swap screens", 46) { actions.swap() },
+                c.glassButton(base, "pause", "Menu", 46, solid = true) { actions.menu() }))
+                addView(b, LinearLayout.LayoutParams(c.dp(46), c.dp(46)).apply { marginStart = c.dp(9) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(12) })
 
-        val mine = Store.ratings(c).getFloat(game.file.path, 0f)
+        mine = Store.ratings(c).getFloat(rom.file.path, 0f)
+        stars.onPick = { mine = it; Store.ratings(c).edit().putFloat(rom.file.path, it).apply() }
         stars.show(mine, mine > 0)
-        stars.onPick = { Store.ratings(c).edit().putFloat(game.file.path, it).apply() }
-        val app = c.applicationContext
-        val ui = Handler(Looper.getMainLooper())
-        thread {
-            val info = Media.info(app, game)
-            val picture = Media.logo(app, game)?.let { f -> runCatching { BitmapFactory.decodeFile(f.path) }.getOrNull() }
-            ui.post {
-                if (picture != null) { logo.setImageBitmap(picture); logo.visibility = VISIBLE; title.visibility = GONE; logo.contentDescription = game.title }
-                fill(info)
-                if (mine == 0f && info?.rating != null) stars.show(info.rating, false)
-            }
-        }
+        time.text = PlayTime.text(played)
+        show(rom)
+        refresh(false)
     }
 
-    private fun fill(i: GameInfo?) {
-        i?.title?.let { title.text = it }
-        val by = listOfNotNull(i?.developer, i?.publisher).distinct().joinToString(" / ")
-        facts.text = listOf(listOfNotNull(game.system.label, i?.year).joinToString("  ·  "), by,
-            listOfNotNull(i?.genre, i?.players?.let { if (it == "1") "1 player" else "$it players" }).joinToString("  ·  "))
-            .filter { it.isNotEmpty() }.joinToString("\n")
-        about.text = i?.about ?: "No description for this game on your device yet. Scrape it in ES-DE and it will show up here."
-        if (i?.about == null) about.setTextColor(INK_MUTED)
+    override fun onDetails(d: GameDetails?) {
+        val rating = d?.info?.rating
+        if (mine == 0f && rating != null) stars.show(rating, false)
     }
 
-    fun refresh(fast: Boolean) { fastButton.isSelected = fast; fillSlots() }
-    fun fps(v: Float) { status.text = "%.0f fps".format(v) }
+    override fun tint(color: Int) {
+        super.tint(color)
+        stars.tint(color)
+        saves.icon.setImageDrawable(IconDrawable("save", color))
+        showFast()
+    }
+
+    private fun showFast() {
+        fastButton.isSelected = fast
+        (fastButton.getChildAt(0) as ImageView).setImageDrawable(IconDrawable("fast", if (fast) accent else INK))
+    }
+
+    fun refresh(fast: Boolean) {
+        this.fast = fast
+        showFast()
+        val used = (1..SLOTS).count { actions.stateFile(it).isFile }
+        saves.label.text = if (used > 0) "Saves · $used" else "Saves"
+        fillSlots()
+    }
+
+    /** Once a second. */
+    fun fps(v: Float) {
+        speed(if (v > 0) "${v.roundToInt()} fps" else "")
+        val now = SystemClock.elapsedRealtime()
+        val before = played
+        if (last != 0L && v > 0) played += ((now - last) / 1000f).roundToInt().coerceIn(0, 3)
+        last = now
+        if (played / 60 != before / 60) time.text = PlayTime.text(played)
+        if (++ticks % 30 == 0) { readBattery(); store() }
+    }
+
+    private fun store() { if (played != stored) { stored = played; PlayTime.set(context, rom, played) } }
+
+    override fun onDetachedFromWindow() { store(); super.onDetachedFromWindow() }
 
     // ------------------------------------------------------------ saves
 
     private fun openSaves() {
-        if (sheet != null) return
-        val c = context
-        val list = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         slots = list
-        val panel = LiquidGlass(c, page, 32f, dark = true).apply {
-            isClickable = true
-            addView(LinearLayout(c).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(c.dp(20), c.dp(16), c.dp(16), c.dp(12))
-                addView(LinearLayout(c).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(c.label("Saves", 24f, 800), LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(c.pill("Done") { closeSaves() }.apply { isFocusable = false; isSelected = true })
-                })
-                addView(ScrollView(c).apply { isVerticalScrollBarEnabled = false; isFocusable = false; addView(list) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(6) })
-            }, LayoutParams(-1, -2))
-        }
-        val scrim = FrameLayout(c).apply {
-            setBackgroundColor(0x59000000)
-            setOnClickListener { closeSaves() }
-            isFocusable = false
-            clipChildren = false
-            addView(panel, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(c.dp(14), c.dp(14), c.dp(14), c.dp(14)) })
-        }
-        sheet = scrim
         fillSlots()
-        addView(scrim, LayoutParams(-1, -1))
-        scrim.alpha = 0f
-        panel.translationY = c.dp(260).toFloat()
-        scrim.animate().alpha(1f).setDuration(180).start()
-        panel.animate().translationY(0f).setDuration(340).setInterpolator(DecelerateInterpolator(2.2f)).setUpdateListener { panel.invalidate() }.start()
+        openSheet("Saves", list)
     }
 
-    private fun closeSaves() {
-        val s = sheet ?: return
-        sheet = null
-        slots = null
-        s.animate().alpha(0f).setDuration(160).withEndAction { removeView(s) }.start()
-    }
+    override fun closeSheet(animate: Boolean) { slots = null; super.closeSheet(animate) }
 
     private fun fillSlots() {
         val list = slots ?: return
         val c = context
         list.removeAllViews()
-        for (n in 1..5) {
+        for (n in 1..SLOTS) {
             val f = actions.stateFile(n)
             val used = f.isFile
             list.addView(LinearLayout(c).apply {
                 gravity = Gravity.CENTER_VERTICAL
+                addView(thumb(f, n), LinearLayout.LayoutParams(c.dp(80), c.dp(50)))
                 addView(LinearLayout(c).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(c.label("Slot $n", 16f, 600))
                     addView(c.label(if (used) DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(f.lastModified())) else "Empty",
-                        13f, 400, INK_MUTED).apply { setPadding(0, c.dp(4), 0, 0) })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                if (used) addView(c.pill("Load") { actions.load(n); closeSaves() }.apply { isFocusable = false })
+                        13f, 400, INK_MUTED, 2).apply { setPadding(0, c.dp(4), 0, 0) })
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = c.dp(14) })
+                if (used) addView(c.pill("Load") { actions.load(n); closeSheet() }.apply { isFocusable = false })
                 addView(c.pill("Save") { actions.save(n) }.apply { isFocusable = false })
-            }, LinearLayout.LayoutParams(-1, c.dp(56)))
+            }, LinearLayout.LayoutParams(-1, c.dp(62)))
         }
     }
 
-    /** Five stars. Shows the scraped rating until the user taps their own. */
-    private class Stars(c: Context) : View(c) {
-        var onPick: (Float) -> Unit = {}
-        private var value = 0f
-        private val empty = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x38FFFFFF }
-        private val full = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT }
-        private val star = Path().apply {
-            for (i in 0 until 10) {
-                val a = -Math.PI / 2 + i * Math.PI / 5
-                val r = if (i % 2 == 0) 1.0 else 0.44
-                val x = (r * cos(a)).toFloat(); val y = (r * sin(a)).toFloat()
-                if (i == 0) moveTo(x, y) else lineTo(x, y)
-            }
-            close()
+    private fun thumb(state: File, n: Int) = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        setBackgroundColor(0x1FFFFFFF)
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, context.dp(10).toFloat())
         }
-
-        fun show(v: Float, mine: Boolean) {
-            value = v
-            contentDescription = if (v == 0f) "Not rated" else "%.1f of 5 stars".format(v) + if (mine) ", your rating" else ""
-            invalidate()
+        val p = picture(state)
+        // A picture from an older save in this slot would be misleading.
+        val shot = if (state.isFile && abs(p.lastModified() - state.lastModified()) < 20_000) runCatching { BitmapFactory.decodeFile(p.path) }.getOrNull() else null
+        if (shot != null) { setImageBitmap(shot); contentDescription = "Picture of slot $n" }
+        else {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val pad = context.dp(15)
+            setPadding(pad, pad, pad, pad)
+            setImageDrawable(IconDrawable(if (state.isFile) "picture" else "slot", 0x59FFFFFF))
         }
+    }
 
-        override fun onDraw(c: Canvas) {
-            val step = width / 5f
-            val r = min(step * 0.42f, height * 0.26f)
-            for (i in 0 until 5) {
-                val s = c.save()
-                c.translate(step * (i + 0.5f), height / 2f)
-                c.scale(r, r)
-                c.drawPath(star, empty)
-                val part = (value - i).coerceIn(0f, 1f)
-                if (part > 0) { c.clipRect(-1f, -1.1f, -1f + 2 * part, 1.1f); c.drawPath(star, full) }
-                c.restoreToCount(s)
-            }
-        }
+    companion object {
+        private const val SLOTS = 5
+        private fun picture(state: File) = File(state.path + ".jpg")
 
-        @Suppress("ClickableViewAccessibility")
-        override fun onTouchEvent(e: MotionEvent): Boolean {
-            if (e.actionMasked == MotionEvent.ACTION_UP) {
-                val v = (e.x / width * 5).toInt().coerceIn(0, 4) + 1f
-                show(v, true)
-                onPick(v)
+        /** Keeps a small picture of the game next to a state. Reads what is on screen, so it works for every core. */
+        fun snapshot(from: SurfaceView, state: File, done: () -> Unit) {
+            if (from.width <= 0 || from.height <= 0 || !from.holder.surface.isValid) return
+            val b = Bitmap.createBitmap(384, 384 * from.height / from.width, Bitmap.Config.ARGB_8888)
+            val ui = Handler(Looper.getMainLooper())
+            runCatching {
+                PixelCopy.request(from, b, { result ->
+                    if (result == PixelCopy.SUCCESS) thread {
+                        val ok = runCatching { picture(state).outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) } }.isSuccess
+                        if (ok) ui.post(done)
+                    }
+                }, ui)
             }
-            return true
         }
     }
 }

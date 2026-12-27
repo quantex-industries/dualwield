@@ -420,7 +420,7 @@ void Presenter::beginFrame() {
 }
 
 void Presenter::presentSoftware(const void* data, unsigned w, unsigned h, size_t pitch,
-                                const std::vector<Region> (&regions)[kWindows], Filter filter) {
+                                const std::vector<Region> (&regions)[kWindows], Filter filter, bool exact) {
     if (!device_ || !data || !w || !h) return;
     Frame& f = frames_[slot_.load()];
     if (!ensureStaging(f, (size_t)w * h * 4) || !ensureImage(f.upload, w, h)) return;
@@ -428,8 +428,15 @@ void Presenter::presentSoftware(const void* data, unsigned w, unsigned h, size_t
         memcpy((uint8_t*)f.mapped + (size_t)y * w * 4, (const uint8_t*)data + y * pitch, (size_t)w * 4);
 
     // "Sharp": nearest-neighbour prescale by 4, then linear to the screen. Crisp pixels
-    // without the uneven widths plain nearest gives at non-integer scales.
-    constexpr unsigned kPre = 4;
+    // without the uneven widths plain nearest gives at non-integer scales. `exact` prescales
+    // up to the screen's own size, so only the edges between pixels are blended.
+    unsigned kPre = 4;
+    if (exact) {
+        float k = 1;
+        for (auto& window : regions) for (const Region& r : window)
+            k = std::max({k, r.dst.w / (r.src.w * w), r.dst.h / (r.src.h * h)});
+        kPre = std::max(1u, std::min((unsigned)std::ceil(k), 4096 / std::max(w, h)));
+    }
     const bool sharp = filter == Filter::Sharp && w * kPre <= 4096 && h * kPre <= 4096 &&
                        ensureImage(f.scaled, w * kPre, h * kPre);
 

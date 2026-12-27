@@ -101,6 +101,23 @@ object Art {
         return out
     }
 
+    /** The liveliest colour of a cover, lifted so it reads well on black. */
+    fun accent(b: Bitmap): Int {
+        val s = Bitmap.createScaledBitmap(b, 24, 24, true)
+        val weight = FloatArray(12)
+        val hue = FloatArray(12); val sat = FloatArray(12)
+        val hsv = FloatArray(3)
+        for (y in 0 until 24) for (x in 0 until 24) {
+            Color.colorToHSV(s.getPixel(x, y), hsv)
+            val w = hsv[1] * hsv[1] * hsv[2]
+            val i = (hsv[0] / 30f).toInt().coerceIn(0, 11)
+            weight[i] += w; hue[i] += hsv[0] * w; sat[i] += hsv[1] * w
+        }
+        val i = weight.indices.maxByOrNull { weight[it] } ?: return ACCENT
+        if (weight[i] < 6f) return ACCENT  // a grey cover
+        return Color.HSVToColor(floatArrayOf(hue[i] / weight[i], (sat[i] / weight[i]).coerceIn(0.4f, 0.62f), 1f))
+    }
+
     /** The 32 by 32 icon every DS game carries in its banner. */
     private fun dsIcon(f: File): Bitmap? = runCatching {
         if (!f.extension.equals("nds", true)) return null

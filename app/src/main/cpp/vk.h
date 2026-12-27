@@ -40,7 +40,7 @@ public:
     void beginFrame();
     // data is BGRA8888 (libretro XRGB8888 in memory) with the given pitch in bytes.
     void presentSoftware(const void* data, unsigned w, unsigned h, size_t pitch,
-                         const std::vector<Region> (&regions)[kWindows], Filter filter);
+                         const std::vector<Region> (&regions)[kWindows], Filter filter, bool exact);
     void presentHardware(unsigned w, unsigned h,
                          const std::vector<Region> (&regions)[kWindows], Filter filter);
     void waitIdle();
