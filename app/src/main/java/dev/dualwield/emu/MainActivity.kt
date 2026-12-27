@@ -1,9 +1,7 @@
 package dev.dualwield.emu
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -37,17 +35,19 @@ class MainActivity : Activity() {
         tabs = LinearLayout(this)
         list = ListView(this).apply {
             divider = null
+            dividerHeight = dp(8)
+            selector = android.graphics.drawable.ColorDrawable(0)
             clipToPadding = false
             setPadding(0, dp(8), 0, dp(24))
             adapter = rows
             setOnItemClickListener { _, _, i, _ -> play(shown[i]) }
         }
-        empty = TextView(this).apply { setTextColor(MUTED); textSize = 16f; gravity = Gravity.CENTER; setPadding(pad, pad * 2, pad, pad) }
+        empty = TextView(this).apply { setTextColor(INK_MUTED); textSize = 16f; gravity = Gravity.CENTER; setPadding(pad, pad * 2, pad, pad) }
         action = pill("") {}
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
-            setBackgroundColor(BG)
+            background = AeroBackground(resources.displayMetrics.density)
             setPadding(pad, pad, pad, 0)
             addView(tabs)
             addView(empty)
@@ -124,8 +124,9 @@ class MainActivity : Activity() {
             val row = old as? LinearLayout ?: LinearLayout(this@MainActivity).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(16), dp(14), dp(16), dp(14))
-                addView(TextView(context).apply { setTextColor(Color.WHITE); textSize = 17f; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(TextView(context).apply { setTextColor(ACCENT); textSize = 13f })
+                background = glassCard()
+                addView(TextView(context).apply { setTextColor(INK); textSize = 17f; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(TextView(context).apply { setTextColor(INK_MUTED); textSize = 13f })
             }
             (row.getChildAt(0) as TextView).text = shown[i].title
             (row.getChildAt(1) as TextView).text = shown[i].system.id.uppercase()
@@ -139,34 +140,55 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ settings
 
-    private fun settings() {
-        val p = Store.prefs(this)
-        val driver = Driver.selected(this)
-        val driverName = Driver.name(this, driver) ?: "Mesa Turnip (bundled)"
-        val labels = p.getBoolean("labels", false)
-        val biosCount = Store.bios.listFiles()?.count { it.isFile } ?: 0
-        val items = listOf<Pair<String, () -> Unit>>(
-            "Graphics driver: $driverName" to ::chooseDriver,
-            "Add DualWield to iiSU" to ::addToIisu,
-            "Add a game folder" to ::pickFolder,
-            "Add a PS2 BIOS (${if (biosCount == 0) "none yet" else "$biosCount files"})" to { pickFile(REQ_BIOS) },
-            "Face buttons: ${if (labels) "match the letters" else "match the position"}" to {
-                p.edit().putBoolean("labels", !labels).commit(); settings()
-            },
-            "Licenses" to {
+    private fun settings(selected: Int = 0) {
+        val driver = Driver.name(this, Driver.selected(this)) ?: "Mesa Turnip (bundled)"
+        glassMenu("Settings", listOf(
+            MenuItem("Controls", "All systems", "remap") { controlsMenu { settings(0) } },
+            MenuItem("PS2 BIOS", null, "chip", ::biosMenu),
+            MenuItem("Graphics driver", driver, "driver", ::chooseDriver),
+            MenuItem("Add DualWield to iiSU", null, "link", ::addToIisu),
+            MenuItem("Add a game folder", null, "folder", ::pickFolder),
+            MenuItem("Licenses", null, "info") {
                 message("Licenses", "DualWield is free software under the GNU GPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
                     "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3).\n" +
                     "Graphics: Mesa Turnip (MIT), libadrenotools (BSD 2-Clause).")
             },
-        )
-        AlertDialog.Builder(this).setTitle("Settings").setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
+        ), selected = selected)
+    }
+
+    private fun biosMenu() {
+        if (!Store.hasAccess(this)) { requestAccess(); return }
+        thread {
+            val all = Bios.installed()
+            val current = Bios.selected(this, all)
+            runOnUiThread {
+                if (!isFinishing) glassMenu("PS2 BIOS", all.map { b ->
+                    MenuItem(b.label, b.date, if (b === current) "check" else null) { Bios.select(this, b.name); biosMenu() }
+                } + MenuItem("Add a BIOS", ".bin, .zip or .7z", "folder") { pickFile(REQ_BIOS) },
+                    if (all.isEmpty()) "No BIOS yet. Use one dumped from your own console." else "Games start with the one that is ticked.")
+            }
+        }
+    }
+
+    /** The archive holds several: let the user pick instead of copying them all. */
+    private fun chooseBios(file: File, found: List<Bios.Image>) {
+        if (isFinishing) return
+        glassMenu("Choose a BIOS", found.map { b ->
+            MenuItem(b.label, b.date, "chip") {
+                thread {
+                    val error = runCatching { Bios.install(this, file, b) }.exceptionOrNull()
+                    file.parentFile?.deleteRecursively()
+                    runOnUiThread { if (error != null) message("That did not work", error.message ?: "Unknown error") else biosMenu() }
+                }
+            }
+        }, "Pick the one that matches your console and the region of your games.")
     }
 
     private fun addToIisu() {
         if (!Store.hasAccess(this)) {
             iisuPending = true
-            AlertDialog.Builder(this).setTitle("iiSU").setMessage("DualWield needs file access to add itself to iiSU's emulator list. Turn it on in the next screen, then come back.")
-                .setPositiveButton("Continue") { _, _ -> requestAccess() }.setNegativeButton("Cancel") { _, _ -> iisuPending = false }.show()
+            glassMessage("iiSU", "DualWield needs file access to add itself to iiSU's emulator list. Turn it on in the next screen, then come back.",
+                "Continue", "Cancel", onCancel = { iisuPending = false }) { requestAccess() }
             return
         }
         thread { val m = Iisu.install(this); runOnUiThread { message("iiSU", m) } }
@@ -174,18 +196,16 @@ class MainActivity : Activity() {
 
     private fun chooseDriver() {
         val gpu = Native.gpuName().ifEmpty { "Unknown GPU" }
-        val items = mutableListOf<Pair<String, () -> Unit>>(
-            "Mesa Turnip for Adreno 6xx/7xx (bundled)" to { Driver.select(this, Driver.TURNIP) },
-            "System driver" to { Driver.select(this, Driver.SYSTEM) },
-        )
-        Driver.name(this, Driver.CUSTOM)?.let { items += it to { Driver.select(this, Driver.CUSTOM) } }
-        items += "Install a driver package (.zip)…" to { pickFile(REQ_DRIVER) }
-        AlertDialog.Builder(this).setTitle("Graphics driver · $gpu")
-            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
+        val now = Driver.selected(this)
+        fun item(label: String, id: String) = MenuItem(label, null, if (id == now) "check" else null) { Driver.select(this, id); settings(2) }
+        val items = mutableListOf(item("Mesa Turnip for Adreno 6xx/7xx (bundled)", Driver.TURNIP), item("System driver", Driver.SYSTEM))
+        Driver.name(this, Driver.CUSTOM)?.let { items += item(it, Driver.CUSTOM) }
+        items += MenuItem("Install a driver package", ".zip", "folder") { pickFile(REQ_DRIVER) }
+        glassMenu("Graphics driver", items, gpu)
     }
 
     private fun message(title: String, text: String) {
-        if (!isFinishing) AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show()
+        if (!isFinishing) glassMessage(title, text)
     }
 
     private fun requestAccess() {
@@ -213,9 +233,13 @@ class MainActivity : Activity() {
                         Store.prefs(this).edit().putStringSet("folders", Store.extraFolders(this) + dir.path).commit()
                     }
                     REQ_BIOS -> {
-                        val name = File(Store.displayName(this, uri) ?: "bios.bin").name
-                        Store.bios.mkdirs()
-                        contentResolver.openInputStream(uri)!!.use { i -> File(Store.bios, name).outputStream().use { i.copyTo(it) } }
+                        val dir = File(cacheDir, "bios").apply { deleteRecursively(); mkdirs() }
+                        val file = File(dir, File(Store.displayName(this, uri) ?: "bios.bin").name)
+                        contentResolver.openInputStream(uri)!!.use { i -> file.outputStream().use { i.copyTo(it) } }
+                        val found = Bios.find(file)
+                        check(found.isNotEmpty()) { "There is no PS2 BIOS in that file. DualWield accepts a BIOS file, or a .zip or .7z that contains one." }
+                        if (found.size == 1) { Bios.install(this, file, found[0]); dir.deleteRecursively() }
+                        else runOnUiThread { chooseBios(file, found) }
                     }
                     REQ_DRIVER -> {
                         contentResolver.openInputStream(uri)!!.use { Driver.install(this, Driver.CUSTOM, it) }

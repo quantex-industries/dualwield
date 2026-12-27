@@ -16,6 +16,8 @@ A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and ot
 | PS2 | ARMSX2 (PCSX2 for ARM64) | Vulkan, 2x by default |
 
 - DS: top screen on the main display, touch screen on the lower one. Other systems get a control panel on the lower screen, or can be swapped onto it.
+- Controls: one remappable layout for every system, with shortcuts for the menu, save states and fast forward. "Test buttons and sticks" shows what the controller sends. For games that ignore the sticks, the left stick can also work as the D-pad.
+- PS2 BIOS: add a `.bin`, `.zip` or `.7z` dumped from your own console in Settings.
 - Graphics driver: bundled Mesa Turnip for Adreno 6xx/7xx through libadrenotools, the system driver, or any AdrenoTools package. If a start crashes with a custom driver, the next one uses the system driver.
 - Files live in `/sdcard/DualWield`: `saves`, `states`, and `system/pcsx2/bios` for a PS2 BIOS dumped from your own console.
 

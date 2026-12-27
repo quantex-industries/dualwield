@@ -1,7 +1,6 @@
 package dev.dualwield.emu
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Presentation
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -49,7 +48,8 @@ class GameActivity : Activity() {
     private var menuOpen = false
     private var resumed = false
     private var closing = false
-    private var labelButtons = false
+    private var controlsOpen = false
+    private lateinit var input: InputMapper
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -59,7 +59,7 @@ class GameActivity : Activity() {
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
         val p = Store.prefs(this)
         swap = p.getBoolean("swap_${sys.id}", false)
-        labelButtons = p.getBoolean("labels", false)
+        input = InputMapper(Controls.load(this), Controls.stickAsDpad(this), ::shortcut)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = SurfaceView(this).apply {
@@ -179,12 +179,13 @@ class GameActivity : Activity() {
         private fun buildPanel(c: Context) = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            background = AeroBackground(c.resources.displayMetrics.density)
             setPadding(c.dp(24), c.dp(24), c.dp(24), c.dp(24))
             addView(TextView(c).apply {
                 text = rom.nameWithoutExtension; textSize = 20f; gravity = Gravity.CENTER; maxLines = 2
-                setTextColor(Color.WHITE)
+                setTextColor(INK)
             })
-            status = TextView(c).apply { textSize = 14f; gravity = Gravity.CENTER; setTextColor(MUTED); setPadding(0, c.dp(4), 0, c.dp(16)) }
+            status = TextView(c).apply { textSize = 14f; gravity = Gravity.CENTER; setTextColor(INK_MUTED); setPadding(0, c.dp(4), 0, c.dp(16)) }
             addView(status)
             fun row(vararg v: View) = addView(LinearLayout(c).apply {
                 v.forEach { addView(it, LinearLayout.LayoutParams(0, c.dp(64), 1f).apply { setMargins(c.dp(6), c.dp(6), c.dp(6), c.dp(6)) }) }
@@ -193,6 +194,7 @@ class GameActivity : Activity() {
             row(c.pill("Next slot") { slot = slot % 5 + 1; status.text = "Slot $slot" },
                 c.pill("Fast forward") { toggleFast() }.also { fastButton = it })
             row(c.pill("Swap screens") { toggleSwap() }, c.pill("Menu") { showMenu() })
+            row(c.pill("Controls") { if (!menuOpen && !controlsOpen && !closing) showControls() })
         }
     }
 
@@ -215,65 +217,86 @@ class GameActivity : Activity() {
     private fun saveState() = Native.saveState(stateFile())
     private fun loadState() = Native.loadState(stateFile())
 
-    private fun showMenu() {
-        if (menuOpen || closing) return
+    private fun showMenu(selected: Int = 0) {
+        if (menuOpen || controlsOpen || closing) return
         val filters = arrayOf("Sharp", "Smooth", "Pixel exact")
         val filter = Store.prefs(this).getInt("filter", 0)
         val integer = Store.prefs(this).getBoolean("integer", false)
-        val items = mutableListOf<Pair<String, () -> Unit>>(
-            "Resume" to {},
-            "Save state (slot $slot)" to ::saveState,
-            "Load state (slot $slot)" to ::loadState,
-            "Change slot" to { slot = slot % 5 + 1; reopen() },
-            (if (fast) "Normal speed" else "Fast forward") to ::toggleFast,
+        val items = mutableListOf(
+            MenuItem("Resume", null, "play") {},
+            MenuItem("Save state", "Slot $slot", "save", ::saveState),
+            MenuItem("Load state", "Slot $slot", "load", ::loadState),
+            MenuItem("Change slot", "$slot of 5", "slot") { slot = slot % 5 + 1; reopen(3) },
+            MenuItem("Fast forward", if (fast) "On" else "Off", "fast", ::toggleFast),
         )
-        if (bottom != null) items += "Swap screens" to ::toggleSwap
-        items += "Picture: ${filters[filter]}" to {
-            Store.prefs(this).edit().putInt("filter", (filter + 1) % 3).commit(); applyDisplay(); reopen()
+        val open = selected
+        if (bottom != null) items += MenuItem("Swap screens", null, "swap", ::toggleSwap)
+        val at = items.size
+        items += MenuItem("Picture", filters[filter], "picture") {
+            Store.prefs(this).edit().putInt("filter", (filter + 1) % 3).commit(); applyDisplay(); reopen(at)
         }
-        if (sys == Sys.NDS || sys == Sys.GBA) items += "Whole-number scaling: ${if (integer) "on" else "off"}" to {
-            Store.prefs(this).edit().putBoolean("integer", !integer).commit(); applyDisplay(); reopen()
+        if (sys == Sys.NDS || sys == Sys.GBA) items += MenuItem("Whole-number scaling", if (integer) "On" else "Off", "scale") {
+            Store.prefs(this).edit().putBoolean("integer", !integer).commit(); applyDisplay(); reopen(at + 1)
         }
-        items += "${sys.label} settings" to ::showOptions
-        items += "Restart game" to { Native.reset() }
-        items += "Quit game" to { shutdown() }
-        dialog(rom.nameWithoutExtension, items.map { it.first }) { items[it].second() }
+        items += MenuItem("Controls", null, "remap", ::showControls)
+        items += MenuItem("${sys.label} settings", null, "gear") { showOptions() }
+        items += MenuItem("Restart game", null, "restart") { Native.reset() }
+        items += MenuItem("Quit game", null, "quit") { shutdown() }
+        dialog(rom.nameWithoutExtension, items, open)
     }
 
-    private fun reopen() { ui.post { showMenu() } }
+    private fun reopen(at: Int) { ui.post { showMenu(at) } }
 
-    private fun showOptions() {
+    private fun showControls() {
+        controlsOpen = true
+        updatePause()
+        controlsMenu {
+            input = InputMapper(Controls.load(this), Controls.stickAsDpad(this), ::shortcut)
+            controlsOpen = false
+            updatePause()
+            hideBars()
+        }
+    }
+
+    private fun shortcut(t: Controls.Target) { ui.post {
+        when (t) {
+            Controls.Target.MENU -> showMenu()
+            Controls.Target.FAST -> toggleFast()
+            Controls.Target.SAVE -> saveState()
+            Controls.Target.LOAD -> loadState()
+            else -> {}
+        }
+    } }
+
+    private fun showOptions(selected: Int = 0) {
         val all = JSONArray(Native.options())
         val rows = (0 until all.length()).map { all.getJSONObject(it) }
-        fun label(o: org.json.JSONObject): String {
+        ui.post { dialog("${sys.label} settings", rows.mapIndexed { i, o ->
             val v = o.getJSONArray("values")
-            val cur = (0 until v.length()).map { v.getJSONArray(it) }.firstOrNull { it.getString(0) == o.getString("value") }
-            return "${o.getString("label")}: ${cur?.getString(1) ?: o.getString("value")}"
-        }
-        ui.post { dialog("${sys.label} settings", rows.map(::label)) { i ->
-            val o = rows[i]
-            val v = o.getJSONArray("values")
-            ui.post { dialog(o.getString("label"), (0 until v.length()).map { v.getJSONArray(it).getString(1) }) { k ->
-                val value = v.getJSONArray(k).getString(0)
-                Native.setOption(o.getString("key"), value)
-                Store.prefs(this).edit().putString("opt_${sys.id}/${o.getString("key")}", value).commit()
-                if (o.getString("label").contains("restart", true)) toast("Applies the next time you start the game")
-                showOptions()
-            } }
-        } }
+            val choices = (0 until v.length()).map { v.getJSONArray(it) }
+            val current = choices.indexOfFirst { it.getString(0) == o.getString("value") }
+            MenuItem(o.getString("label"), choices.getOrNull(current)?.getString(1) ?: o.getString("value")) {
+                ui.post { dialog(o.getString("label"), choices.mapIndexed { k, c ->
+                    MenuItem(c.getString(1), null, if (k == current) "check" else null) {
+                        val value = c.getString(0)
+                        Native.setOption(o.getString("key"), value)
+                        Store.prefs(this).edit().putString("opt_${sys.id}/${o.getString("key")}", value).commit()
+                        if (o.getString("label").contains("restart", true)) toast("Applies the next time you start the game")
+                        showOptions(i)
+                    }
+                }, maxOf(current, 0)) }
+            }
+        }, selected) }
     }
 
-    private fun dialog(title: String, items: List<String>, pick: (Int) -> Unit) {
+    private fun dialog(title: String, items: List<MenuItem>, selected: Int = 0) {
         menuOpen = true
         updatePause()
-        AlertDialog.Builder(this).setTitle(title)
-            .setItems(items.toTypedArray()) { _, i -> pick(i) }
-            .setOnDismissListener { menuOpen = false; ui.post { updatePause(); hideBars() } }
-            .show()
+        glassMenu(title, items, selected = selected) { menuOpen = false; ui.post { updatePause(); hideBars() } }
     }
 
     private fun updatePause() {
-        val pause = !resumed || menuOpen
+        val pause = !resumed || menuOpen || controlsOpen
         if (pause) releaseInput()
         Native.setPaused(pause)
     }
@@ -291,66 +314,23 @@ class GameActivity : Activity() {
         return true
     }
 
-    private fun button(code: Int): Int = when (code) {
-        // RetroPad ids: B0 Y1 Select2 Start3 Up4 Down5 Left6 Right7 A8 X9 L10 R11 L2 12 R2 13 L3 14 R3 15.
-        // By default buttons map by position (Android's A is the bottom button).
-        KeyEvent.KEYCODE_BUTTON_A -> if (labelButtons) 8 else 0
-        KeyEvent.KEYCODE_BUTTON_B -> if (labelButtons) 0 else 8
-        KeyEvent.KEYCODE_BUTTON_X -> if (labelButtons) 9 else 1
-        KeyEvent.KEYCODE_BUTTON_Y -> if (labelButtons) 1 else 9
-        KeyEvent.KEYCODE_BUTTON_SELECT -> 2
-        KeyEvent.KEYCODE_BUTTON_START -> 3
-        KeyEvent.KEYCODE_DPAD_UP -> 4
-        KeyEvent.KEYCODE_DPAD_DOWN -> 5
-        KeyEvent.KEYCODE_DPAD_LEFT -> 6
-        KeyEvent.KEYCODE_DPAD_RIGHT -> 7
-        KeyEvent.KEYCODE_BUTTON_L1 -> 10
-        KeyEvent.KEYCODE_BUTTON_R1 -> 11
-        KeyEvent.KEYCODE_BUTTON_L2 -> 12
-        KeyEvent.KEYCODE_BUTTON_R2 -> 13
-        KeyEvent.KEYCODE_BUTTON_THUMBL -> 14
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> 15
-        else -> -1
-    }
-
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        if (e.keyCode == KeyEvent.KEYCODE_BACK || e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) {
+        if (e.keyCode == KeyEvent.KEYCODE_BACK) {
             if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) showMenu()
             return true
         }
-        val id = button(e.keyCode)
-        if (id < 0) return super.dispatchKeyEvent(e)
-        if (e.repeatCount == 0) Native.setButton(id, e.action == KeyEvent.ACTION_DOWN)
-        return true
-    }
-
-    private val held = BooleanArray(16)  // digital buttons currently driven by an axis
-    private fun axisButton(id: Int, down: Boolean) {
-        if (held[id] != down) { held[id] = down; Native.setButton(id, down) }
+        return (::input.isInitialized && input.key(e)) || super.dispatchKeyEvent(e)
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
-        if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK) || e.action != MotionEvent.ACTION_MOVE) return super.dispatchGenericMotionEvent(e)
-        fun axis(a: Int): Float {
-            val flat = e.device?.getMotionRange(a, e.source)?.flat ?: 0.05f
-            return e.getAxisValue(a).let { if (kotlin.math.abs(it) <= flat) 0f else it }
-        }
-        Native.setAxis(0, axis(MotionEvent.AXIS_X))
-        Native.setAxis(1, axis(MotionEvent.AXIS_Y))
-        Native.setAxis(2, axis(MotionEvent.AXIS_Z))
-        Native.setAxis(3, axis(MotionEvent.AXIS_RZ))
-        val hx = e.getAxisValue(MotionEvent.AXIS_HAT_X)
-        val hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y)
-        axisButton(4, hy < -0.5f); axisButton(5, hy > 0.5f)
-        axisButton(6, hx < -0.5f); axisButton(7, hx > 0.5f)
-        axisButton(12, maxOf(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.4f)
-        axisButton(13, maxOf(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS)) > 0.4f)
+        if (!::input.isInitialized || !e.isFromSource(InputDevice.SOURCE_JOYSTICK) || e.action != MotionEvent.ACTION_MOVE)
+            return super.dispatchGenericMotionEvent(e)
+        input.motion(e)
         return true
     }
 
     private fun releaseInput() {
-        for (i in 0 until 16) { held[i] = false; Native.setButton(i, false) }
-        for (i in 0 until 4) Native.setAxis(i, 0f)
+        if (::input.isInitialized) input.release()
         Native.touch(0, 0f, 0f, 2)
     }
 
@@ -366,8 +346,7 @@ class GameActivity : Activity() {
                 EV_RUMBLE -> rumble(text.toIntOrNull() ?: 0)
                 EV_FATAL -> {
                     Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
-                    if (!isFinishing) AlertDialog.Builder(this).setTitle("Cannot start this game").setMessage(text)
-                        .setPositiveButton("Close") { _, _ -> shutdown() }.setOnCancelListener { shutdown() }.show()
+                    if (!isFinishing) glassMessage("Cannot start this game", text, "Close", onCancel = { shutdown() }) { shutdown() }
                 }
             }
         }

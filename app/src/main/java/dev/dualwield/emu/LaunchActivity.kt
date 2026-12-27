@@ -57,7 +57,7 @@ class LaunchActivity : Activity() {
     companion object {
         /** Call off the main thread: waits for a game that is still saving. */
         fun start(a: Activity, file: File, sys: Sys) {
-            if (sys == Sys.PS2 && Store.bios.listFiles()?.any { it.isFile && it.length() >= 1L shl 20 } != true)
+            if (sys == Sys.PS2 && !Bios.prepare(a))
                 error("PS2 games need a BIOS dumped from your own console. Add it in DualWield > Settings.")
             stopRunning(a)
             val i = Intent(a, GameActivity::class.java)
