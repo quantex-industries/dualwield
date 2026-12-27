@@ -44,7 +44,10 @@ enum class Sys(
             "armsx2_renderer" to "Vulkan",
             "armsx2_upscale" to "2x",
             "armsx2_fast_boot" to "enabled",
-        ));
+        )),
+    /** Has its own engine instead of a libretro core; see SwitchEngine for its options. */
+    SWITCH("switch", "Switch", "", setOf("nsp", "xci", "nro"),
+        setOf("switch", "nintendo switch", "nintendoswitch", "ns", "nx", "nintendo - nintendo switch"), mapOf());
 
     companion object {
         val ARCHIVES = setOf("zip", "7z")
@@ -59,7 +62,8 @@ enum class Sys(
             val ext = file.extension.lowercase()
             val folder = generateSequence(file.parentFile) { it.parentFile }.take(4)
                 .firstNotNullOfOrNull { byId(it.name) }
-            if (ext in ARCHIVES) return folder?.takeIf { it != PS2 }
+            if (ext in ARCHIVES) return folder?.takeIf { it != PS2 && it != SWITCH }
+            if (ext in SWITCH.extensions) return if (Switch.isAddOn(file)) null else SWITCH
             entries.firstOrNull { it != PS2 && ext in it.extensions }?.let { return it }
             return if (folder == PS2 && ext in PS2.extensions) PS2 else null
         }
@@ -71,7 +75,7 @@ enum class Sys(
             if (ext in ARCHIVES) return runCatching {
                 Store.archiveNames(file).firstNotNullOfOrNull { n ->
                     val x = n.substringAfterLast('.', "").lowercase()
-                    entries.firstOrNull { it != PS2 && x in it.extensions }
+                    entries.firstOrNull { it != PS2 && it != SWITCH && x in it.extensions }
                 }
             }.getOrNull()
             return if (ext in PS2.extensions) PS2 else null

@@ -54,7 +54,7 @@ fun Context.pill(text: String, onClick: (View) -> Unit): TextView = label(text, 
     background = GlassDrawable(resources.displayMetrics.density, GlassDrawable.Kind.PILL)
     defaultFocusHighlightEnabled = false
     isFocusable = true
-    setOnClickListener(onClick)
+    setOnClickListener { Feedback.give(Feedback.Kind.TAP); onClick(it) }
 }
 
 fun Window.hideBars() {

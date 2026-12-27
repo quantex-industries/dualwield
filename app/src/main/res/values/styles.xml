@@ -4,6 +4,8 @@
     <color name="bg">#000000</color>
     <color name="accent">#FF5C7A</color>
     <style name="DualWield" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <!-- The app has its own sounds and haptics (Feedback.kt). -->
+        <item name="android:soundEffectsEnabled">false</item>
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
@@ -23,6 +25,7 @@
     </style>
     <!-- Full-screen see-through window for glassMenu and glassMessage. The panel animates itself. -->
     <style name="DualWield.Glass">
+        <item name="android:soundEffectsEnabled">false</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowIsFloating">false</item>

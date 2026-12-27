@@ -183,6 +183,12 @@ object Art {
                 p.shader = LinearGradient(0f, 0f, 0f, h, 0x73FFFFFF, 0x05FFFFFF, Shader.TileMode.CLAMP)
                 c.drawRoundRect(x + 5, -20f, x + s / 11 - 5, h, 12f, 12f, p)
             }
+            // Two halves that slide past each other.
+            Sys.SWITCH -> for (i in 0..1) {
+                val x = cx + if (i == 0) -158f else 14f; val y = cy + if (i == 0) -56f else 56f
+                p.shader = LinearGradient(x, y - 190, x + 144, y + 190, if (i == 0) 0x8CFFFFFF.toInt() else 0x40FFFFFF, 0x14FFFFFF, Shader.TileMode.CLAMP)
+                c.drawRoundRect(x, y - 190, x + 144, y + 190, 68f, 68f, p)
+            }
         }
         p.shader = LinearGradient(0f, b - s * 0.6f, 0f, b, 0x00000000, 0x8C000000.toInt(), Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, s, b, p)

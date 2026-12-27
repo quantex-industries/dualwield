@@ -170,7 +170,7 @@ fun Context.glassButton(b: Backdrop, icon: String, name: String, size: Int, capt
         addView(ImageView(context).apply { setImageDrawable(IconDrawable(icon, if (solid) BG else INK)) },
             FrameLayout.LayoutParams(s * 46 / 100, s * 46 / 100, Gravity.CENTER))
         contentDescription = name
-        setOnClickListener { onClick() }
+        setOnClickListener { Feedback.give(Feedback.Kind.TAP); onClick() }
         isFocusable = focus  // off on the lower screen, which is touch only
     }
     if (!caption) return button.apply { layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)) }
@@ -197,7 +197,7 @@ class GlassPill(c: Context, b: Backdrop, symbol: String, text: String, solid: Bo
             addView(label, LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
         }, LayoutParams(-2, -2, Gravity.CENTER))
         contentDescription = text
-        setOnClickListener { onClick() }
+        setOnClickListener { Feedback.give(Feedback.Kind.TAP); onClick() }
         isFocusable = false
     }
 }
@@ -226,7 +226,7 @@ class GlassTabs(c: Context, b: Backdrop, names: List<String>, private val onPick
                 gravity = Gravity.CENTER
                 setPadding(c.dp(15), 0, c.dp(15), 0)
                 minWidth = c.dp(48)
-                setOnClickListener { onPick(i) }
+                setOnClickListener { Feedback.give(Feedback.Kind.TAB); onPick(i) }
             }, LinearLayout.LayoutParams(-2, c.dp(44)))
         }
         addView(row, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { setMargins(c.dp(5), c.dp(5), c.dp(5), c.dp(5)) })

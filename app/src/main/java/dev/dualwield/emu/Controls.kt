@@ -215,7 +215,7 @@ class Controls private constructor(private val map: MutableMap<Target, List<Stri
 }
 
 /** Turns key and joystick events into emulated buttons, sticks and shortcuts. */
-class InputMapper(private val controls: Controls, private val stickAsDpad: Boolean, private val shortcut: (Controls.Target) -> Unit) {
+class InputMapper(private val engine: Engine, private val controls: Controls, private val stickAsDpad: Boolean, private val shortcut: (Controls.Target) -> Unit) {
     /** Per input device: handhelds can expose several, and one at rest must not cancel the stick of another. */
     private val devices = HashMap<Int, HashMap<String, Float>>()
     private val down = HashSet<Controls.Target>()
@@ -293,16 +293,16 @@ class InputMapper(private val controls: Controls, private val stickAsDpad: Boole
             val on = v > if (t in down) 0.35f else 0.45f
             if (on == t in down) continue
             if (on) down += t else down -= t
-            if (t.pad >= 0) Native.setButton(t.pad, on) else if (on) shortcut(t)
+            if (t.pad >= 0) engine.setButton(t.pad, on) else if (on) shortcut(t)
         }
-        for (i in stick.indices) { sent[i] = stick[i].coerceIn(-1f, 1f); Native.setAxis(i, sent[i]) }
+        for (i in stick.indices) { sent[i] = stick[i].coerceIn(-1f, 1f); engine.setAxis(i, sent[i]) }
     }
 
     fun release() {
         devices.clear()
         down.clear()
-        for (i in 0 until 16) Native.setButton(i, false)
-        for (i in 0 until 4) Native.setAxis(i, 0f)
+        for (i in 0 until 16) engine.setButton(i, false)
+        for (i in 0 until 4) engine.setAxis(i, 0f)
     }
 }
 

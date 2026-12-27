@@ -38,7 +38,7 @@ object Picture {
                 "mupen64plus-parallel-rdp-upscaling" to if (!match(c)) s.defaults["mupen64plus-parallel-rdp-upscaling"]!!
                     else if (lines(c, s) >= 960) "4x" else "2x")
             Sys.GBA -> mapOf("mgba_sgb_borders" to if (wide) "OFF" else "ON")
-            Sys.NDS -> emptyMap()
+            Sys.NDS, Sys.SWITCH -> emptyMap()
         }
         val own = Store.prefs(c).all.keys
         return o.filterKeys { "opt_${s.id}/$it" !in own }

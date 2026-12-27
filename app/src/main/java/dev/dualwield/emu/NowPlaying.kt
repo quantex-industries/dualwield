@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
  * The lower screen while a one-screen game runs. Everything is touch only. The Saves button opens a glass sheet with the
  * save slots, each with a small picture of the moment it was saved.
  */
-class NowPlaying(c: Context, private val rom: Store.Game, private val actions: Actions) : GamePage(c) {
+class NowPlaying(c: Context, private val rom: Store.Game, private val hasStates: Boolean, private val actions: Actions) : GamePage(c) {
     interface Actions {
         fun stateFile(slot: Int): File
         fun save(slot: Int)
@@ -52,8 +52,8 @@ class NowPlaying(c: Context, private val rom: Store.Game, private val actions: A
         column.addView(LinearLayout(c).apply {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
-            addView(saves, LinearLayout.LayoutParams(0, c.dp(46), 1f))
-            addView(stars, LinearLayout.LayoutParams(0, c.dp(46), 1.1f).apply { marginStart = c.dp(14) })
+            if (hasStates) addView(saves, LinearLayout.LayoutParams(0, c.dp(46), 1f))
+            addView(stars, LinearLayout.LayoutParams(0, c.dp(46), 1.1f).apply { if (hasStates) marginStart = c.dp(14) })
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(12) })
         column.addView(LinearLayout(c).apply {
             gravity = Gravity.CENTER_VERTICAL

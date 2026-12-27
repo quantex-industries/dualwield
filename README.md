@@ -47,4 +47,4 @@ Libretro nightlies are rolling builds. `scripts/SHA256SUMS` records the ones las
 
 ## License
 
-GPL-3.0. Cores and drivers keep their own licenses: melonDS DS (GPL-3.0), mGBA (MPL-2.0), Mupen64Plus-Next (GPL-2.0), ARMSX2 (GPL-3.0), Mesa Turnip (MIT), libadrenotools (BSD-2-Clause). Widescreen codes come from [libretro-database](https://github.com/libretro/libretro-database) (CC BY-SA 4.0). The Inter typeface is under the SIL Open Font License (`licenses/Inter-OFL.txt`).
+AGPL-3.0. Cores and drivers keep their own licenses: melonDS DS (GPL-3.0), mGBA (MPL-2.0), Mupen64Plus-Next (GPL-2.0), ARMSX2 (GPL-3.0), Mesa Turnip (MIT), libadrenotools (BSD-2-Clause). Widescreen codes come from [libretro-database](https://github.com/libretro/libretro-database) (CC BY-SA 4.0). The Inter typeface is under the SIL Open Font License (`licenses/Inter-OFL.txt`). The app lists every bundled component under Settings > Licenses; full texts and build scripts are in `licenses` and `scripts`.

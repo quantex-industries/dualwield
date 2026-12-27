@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 
 /**
  * Entry point for frontends. Accepts VIEW with a content/file URI, or a path in the
- * "rom" extra, plus an optional "system" extra (nds, gba, n64, ps2).
+ * "rom" extra, plus an optional "system" extra (nds, gba, n64, ps2, switch).
  */
 class LaunchActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,6 +59,10 @@ class LaunchActivity : Activity() {
         fun start(a: Activity, file: File, sys: Sys) {
             if (sys == Sys.PS2 && !Bios.prepare(a))
                 error("PS2 games need a BIOS dumped from your own console. Add it in DualWield > Settings.")
+            if (sys == Sys.SWITCH) {
+                if (!Switch.available(a)) error("This build of DualWield has no Switch engine.")
+                if (!Switch.hasKeys() && !file.extension.equals("nro", true)) error("Switch games need the prod.keys dumped from your own console. Add them in DualWield > Settings.")
+            }
             stopRunning(a)
             Store.played(a, file)
             val i = Intent(a, GameActivity::class.java)

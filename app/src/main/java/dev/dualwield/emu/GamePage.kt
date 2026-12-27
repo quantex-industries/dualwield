@@ -265,6 +265,7 @@ open class GamePage(c: Context) : FrameLayout(c) {
             addView(panel, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(c.dp(12), c.dp(12), c.dp(12), c.dp(12)) })
         }
         sheet = scrim
+        Feedback.give(Feedback.Kind.OPEN)
         addView(scrim, LayoutParams(-1, -1))
         scrim.alpha = 0f
         panel.translationY = c.dp(260).toFloat()
@@ -275,6 +276,7 @@ open class GamePage(c: Context) : FrameLayout(c) {
     protected open fun closeSheet(animate: Boolean = true) {
         val s = sheet ?: return
         sheet = null
+        if (animate) Feedback.give(Feedback.Kind.BACK)
         if (animate) s.animate().alpha(0f).setDuration(160).withEndAction { removeView(s) }.start() else removeView(s)
     }
 
@@ -383,6 +385,7 @@ class Stars(c: Context) : View(c) {
         val pick = onPick ?: return false
         if (e.actionMasked == MotionEvent.ACTION_UP) {
             val v = (e.x / width * 5).toInt().coerceIn(0, 4) + 1f
+            Feedback.give(Feedback.Kind.TAP)
             show(v, true)
             pick(v)
         }

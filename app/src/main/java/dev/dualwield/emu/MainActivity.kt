@@ -35,7 +35,8 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
     private class Tab(val name: String, val title: String, val system: Sys?, val recent: Boolean = false)
     private val tabs = listOf(Tab("Recent", "Recently Played", null, true), Tab("All", "Library", null), Tab("DS", "Nintendo DS", Sys.NDS),
-        Tab("GBA", "Game Boy Advance", Sys.GBA), Tab("N64", "Nintendo 64", Sys.N64), Tab("PS2", "PlayStation 2", Sys.PS2))
+        Tab("GBA", "Game Boy Advance", Sys.GBA), Tab("N64", "Nintendo 64", Sys.N64), Tab("PS2", "PlayStation 2", Sys.PS2),
+        Tab("Switch", "Switch", Sys.SWITCH))
     private var games = listOf<Store.Game>()
     private var shown = listOf<Store.Game>()
     private var recent = mapOf<String, Long>()
@@ -60,6 +61,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        Feedback.load(this)
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         else @Suppress("DEPRECATION") { window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION }
@@ -293,12 +295,22 @@ class MainActivity : Activity() {
         shown.firstOrNull()?.let(::show)
     }
 
+    /** A light tick when the D-pad or stick really moved the selection. The system moves focus after this returns. */
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.action != KeyEvent.ACTION_DOWN || e.keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) return super.dispatchKeyEvent(e)
+        val focus = currentFocus
+        val at = grid.selectedItemPosition
+        val used = super.dispatchKeyEvent(e)
+        grid.post { if (currentFocus !== focus || grid.selectedItemPosition != at) Feedback.give(Feedback.Kind.MOVE) }
+        return used
+    }
+
     /** L1/R1 switch tabs, X picks a random game, Start opens settings. */
     override fun onKeyDown(code: Int, e: KeyEvent): Boolean {
         when (code) {
-            KeyEvent.KEYCODE_BUTTON_R1 -> select((tab + 1) % tabs.size)
-            KeyEvent.KEYCODE_BUTTON_L1 -> select((tab + tabs.size - 1) % tabs.size)
-            KeyEvent.KEYCODE_BUTTON_X -> if (e.repeatCount == 0) shuffle()
+            KeyEvent.KEYCODE_BUTTON_R1 -> { Feedback.give(Feedback.Kind.TAB); select((tab + 1) % tabs.size) }
+            KeyEvent.KEYCODE_BUTTON_L1 -> { Feedback.give(Feedback.Kind.TAB); select((tab + tabs.size - 1) % tabs.size) }
+            KeyEvent.KEYCODE_BUTTON_X -> if (e.repeatCount == 0) { Feedback.give(Feedback.Kind.TAP); shuffle() }
             KeyEvent.KEYCODE_BUTTON_START -> if (e.repeatCount == 0) settings()
             else -> return super.onKeyDown(code, e)
         }
@@ -392,6 +404,7 @@ class MainActivity : Activity() {
     }
 
     private fun play(g: Store.Game) {
+        Feedback.give(Feedback.Kind.LAUNCH)
         thread { runCatching { LaunchActivity.start(this, g.file, g.system) }.onFailure { e -> runOnUiThread { message("Cannot start this game", e.message ?: "") } } }
     }
 
@@ -406,12 +419,15 @@ class MainActivity : Activity() {
             MenuItem("N64 graphics driver", driverLabel(Sys.N64), "driver") { chooseDriver(Sys.N64) },
             MenuItem("Widescreen (16:9)", if (Picture.wide(this)) "On" else "Off", "wide") { Picture.setWide(this, !Picture.wide(this)); settings(4) },
             MenuItem("Match screen resolution", if (Picture.match(this)) "On" else "Off", "scale") { Picture.setMatch(this, !Picture.match(this)); settings(5) },
+            MenuItem("Interface sounds", if (Feedback.sounds(this)) "On" else "Off", "sound") { Feedback.setSounds(this, !Feedback.sounds(this)); settings(6) },
+            MenuItem("Interface haptics", Feedback.hapticsState(this), "haptics") { Feedback.setHaptics(this, !Feedback.haptics(this)); Feedback.give(Feedback.Kind.TAP); settings(7) },
             MenuItem("Add DualWield to iiSU", null, "link", ::addToIisu),
             MenuItem("Add a game folder", null, "folder", ::pickFolder),
-            MenuItem("Test log", if (Logs.on(this)) "On" else "Off", "info") { logMenu { settings(8) } },
+            MenuItem("Test log", if (Logs.on(this)) "On" else "Off", "info") { logMenu { settings(10) } },
+            MenuItem("Switch keys and firmware", if (Switch.hasKeys()) null else "Not set up", "chip", ::switchMenu),
             MenuItem("Licenses", null, "info") {
-                message("Licenses", "DualWield is free software under the GNU GPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
-                    "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3).\n" +
+                message("Licenses", "DualWield is free software under the GNU AGPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
+                    "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3), Eden (GPLv3).\n" +
                     "Graphics: Mesa Turnip (MIT), libadrenotools (BSD 2-Clause).\nFont: Inter (SIL Open Font License 1.1).\nWidescreen codes: libretro-database (CC BY-SA 4.0).")
             },
         ), selected = selected)
@@ -429,6 +445,15 @@ class MainActivity : Activity() {
                     if (all.isEmpty()) "No BIOS yet. Use one dumped from your own console." else "Games start with the one that is ticked.")
             }
         }
+    }
+
+    private fun switchMenu() {
+        if (!Store.hasAccess(this)) { requestAccess(); return }
+        val files = Switch.firmwareFiles()
+        glassMenu("Switch keys and firmware", listOf(
+            MenuItem("Keys", if (Switch.hasKeys()) "Added" else "Missing", "chip") { pickFile(REQ_SWITCH) },
+            MenuItem("Firmware", if (files > 0) "Added" else "Only some games need it", "chip") { pickFile(REQ_SWITCH) },
+        ), "Use the ones dumped from your own console: prod.keys, or a .zip with keys or firmware.")
     }
 
     /** The archive holds several: let the user pick instead of copying them all. */
@@ -467,12 +492,18 @@ class MainActivity : Activity() {
         val now = Driver.selected(this, s)
         fun item(label: String, id: String, note: String? = null) =
             MenuItem(label, note, if (id == now) "check" else null) { Driver.select(this, id, s); settings(if (s == null) 2 else 3) }
-        val items = mutableListOf(
-            if (s == Sys.N64) item("Mesa Turnip T30", Driver.TURNIP_N64, "Recommended") else item("Mesa Turnip 26.0", Driver.TURNIP, "Recommended"),
-            item("System driver", Driver.SYSTEM, if (s == Sys.N64) "CPU drawing, slower" else null))
+        val items = mutableListOf<MenuItem>()
+        if (Driver.isAdreno()) {
+            items += if (s == Sys.N64) item("Mesa Turnip T30", Driver.TURNIP_N64, "Recommended") else item("Mesa Turnip 26.0", Driver.TURNIP, "Recommended")
+            items += item("System driver", Driver.SYSTEM, if (s == Sys.N64) "CPU drawing, slower" else null)
+        } else items += item("System driver", Driver.SYSTEM, "Recommended")
         Driver.name(this, Driver.CUSTOM)?.let { items += item(it, Driver.CUSTOM) }
-        items += MenuItem("Install a driver package", ".zip", "folder") { driverFor = s; pickFile(REQ_DRIVER) }
-        glassMenu(if (s == null) "Graphics driver" else "N64 graphics driver", items, Native.gpuName().ifEmpty { "Unknown GPU" })
+        val vr = Driver.isPowerVr()
+        items += MenuItem(if (vr) "Install a PowerVR driver" else "Install a driver package", if (vr) "Experimental, .zip" else ".zip", "folder") {
+            driverFor = s; pickFile(REQ_DRIVER)
+        }
+        glassMenu(if (s == null) "Graphics driver" else "N64 graphics driver", items, Native.gpuName().ifEmpty { "Unknown GPU" } +
+            if (vr) ". FreePVR packages (.adpkg.zip) made for this GPU can be installed here. They need Android 15 or newer." else "")
     }
 
     private fun message(title: String, text: String) {
@@ -512,6 +543,15 @@ class MainActivity : Activity() {
                         if (found.size == 1) { Bios.install(this, file, found[0]); dir.deleteRecursively() }
                         else runOnUiThread { chooseBios(file, found) }
                     }
+                    REQ_SWITCH -> {
+                        val dir = File(cacheDir, "switch").apply { deleteRecursively(); mkdirs() }
+                        val file = File(dir, File(Store.displayName(this, uri) ?: "prod.keys").name)
+                        try {
+                            contentResolver.openInputStream(uri)!!.use { i -> file.outputStream().use { i.copyTo(it) } }
+                            val done = Switch.install(file)
+                            runOnUiThread { message("Switch", done) }
+                        } finally { dir.deleteRecursively() }
+                    }
                     REQ_DRIVER -> {
                         contentResolver.openInputStream(uri)!!.use { Driver.install(this, Driver.CUSTOM, it) }
                         Driver.select(this, Driver.CUSTOM, driverFor)
@@ -522,5 +562,5 @@ class MainActivity : Activity() {
         }
     }
 
-    private companion object { const val REQ_FOLDER = 10; const val REQ_BIOS = 11; const val REQ_DRIVER = 12 }
+    private companion object { const val REQ_FOLDER = 10; const val REQ_BIOS = 11; const val REQ_DRIVER = 12; const val REQ_SWITCH = 13 }
 }

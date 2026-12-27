@@ -74,7 +74,7 @@ fun Activity.glassMenu(
                 LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(16) })
             addView(label(item.label, 16f, 500, lines = 2), LinearLayout.LayoutParams(0, -2, 1f))
             if (item.value != null) addView(label(item.value, 14f, 400, INK_MUTED, 2).apply { gravity = Gravity.END; maxWidth = dp(200) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
-            setOnClickListener { dialog.close(item.action) }
+            setOnClickListener { Feedback.give(Feedback.Kind.TAP); dialog.close(item.action) }
             keepFocusInTouchMode()
         }.also { column.addView(it, LinearLayout.LayoutParams(-1, -2)) }
     }
@@ -91,7 +91,10 @@ fun Activity.glassMenu(
             KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_PAGE_DOWN -> min(last, at + 5)
             else -> -2
         }
-        if (to != -2) rows.getOrNull(to)?.requestFocus()
+        if (to != -2) {
+            if (to != at) Feedback.give(Feedback.Kind.MOVE)
+            rows.getOrNull(to)?.requestFocus()
+        }
         to != -2
     }
     dialog.open(rows.getOrNull(start)) {
@@ -223,6 +226,7 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
         w.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         live = true
         try { show() } catch (e: WindowManager.BadTokenException) { live = false; return }
+        Feedback.opened()
         w.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         focus?.requestFocus()
 
@@ -265,6 +269,7 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
 
     override fun cancel() {
         if (!live) return
+        Feedback.give(Feedback.Kind.BACK)
         super.cancel()
         cancelled()
     }
@@ -274,6 +279,7 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
         if (Looper.myLooper() != Looper.getMainLooper()) { Handler(Looper.getMainLooper()).post { dismiss() }; return }
         if (!live) return
         live = false
+        Feedback.closed()
         super.dismiss()
         onClosed()
     }
@@ -476,6 +482,13 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
                 line(3f, 7f, 7f, 7f, 16f, 17f, 21f, 17f); line(3f, 17f, 7f, 17f, 9.5f, 14.2f); line(13.5f, 9.8f, 16f, 7f, 21f, 7f)
                 line(18.5f, 4.5f, 21f, 7f, 18.5f, 9.5f); line(18.5f, 14.5f, 21f, 17f, 18.5f, 19.5f)
             }
+            "sound" -> {
+                line(4f, 9.5f, 7.5f, 9.5f, 12f, 5.5f, 12f, 18.5f, 7.5f, 14.5f, 4f, 14.5f); lines.close()
+                lines.addArc(11f, 8.5f, 18f, 15.5f, -50f, 100f); lines.addArc(9f, 5f, 23f, 19f, -45f, 90f)
+            }
+            "haptics" -> {
+                box(8f, 4f, 16f, 20f, 2f); line(5f, 8f, 5f, 16f); line(19f, 8f, 19f, 16f); line(2f, 10f, 2f, 14f); line(22f, 10f, 22f, 14f)
+            }
             "check" -> line(5f, 12.5f, 10f, 17.5f, 19f, 7f)
             "remap" -> {
                 line(4f, 8f, 19f, 8f); line(16f, 5f, 19f, 8f, 16f, 11f)
@@ -491,6 +504,6 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
     companion object {
         private val PINS = floatArrayOf(9.5f, 14.5f)
         val NAMES = setOf("play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
-            "driver", "gamepad", "folder", "chip", "link", "info", "check", "pad", "remap", "pause", "shuffle")
+            "driver", "gamepad", "folder", "chip", "link", "info", "check", "pad", "remap", "pause", "shuffle", "sound", "haptics")
     }
 }

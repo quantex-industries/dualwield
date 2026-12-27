@@ -168,8 +168,11 @@ object Driver {
 
     private fun key(s: Sys?) = if (s == Sys.N64) "driver_n64" else "driver"
 
-    /** N64 has its own choice; every other system shares one. */
-    fun selected(c: Context, s: Sys? = null) = Store.prefs(c).getString(key(s), if (s == Sys.N64) TURNIP_N64 else TURNIP)!!
+    /** N64 has its own choice; every other system shares one. Turnip only drives Adreno, so other GPUs start with their own driver. */
+    fun selected(c: Context, s: Sys? = null): String {
+        val id = Store.prefs(c).getString(key(s), null) ?: if (s == Sys.N64) TURNIP_N64 else TURNIP
+        return if (id != CUSTOM && !isAdreno()) SYSTEM else id
+    }
 
     fun select(c: Context, id: String, s: Sys? = null) {
         val crashed = Store.prefs(c).getStringSet(CRASHED, emptySet())!!.filter { (it == Sys.N64.id) != (s == Sys.N64) }.toSet()
@@ -181,7 +184,10 @@ object Driver {
         Store.prefs(c).edit().putStringSet(CRASHED, Store.prefs(c).getStringSet(CRASHED, emptySet())!! + s.id).commit()
     }
 
-    fun isAdreno() = Native.gpuName().contains(Regex("Adreno.*\\b[67]\\d\\d"))
+    private val gpu by lazy { Native.gpuName() }
+    fun isAdreno() = gpu.contains(Regex("Adreno.*\\b[67]\\d\\d"))
+    /** Pixel 10 and 11, for example. */
+    fun isPowerVr() = gpu.contains(Regex("PowerVR|Imagination|\\bIMG\\b|\\b[BCD]X[ETM]P?-", RegexOption.IGNORE_CASE))
 
     // dlopen refuses libraries on shared storage, so drivers live in private app storage.
     private fun dir(c: Context, id: String) = File(c.filesDir, "drivers/$id")
@@ -197,7 +203,7 @@ object Driver {
         val lib = runCatching { JSONObject(File(tmp, "meta.json").readText()).getString("libraryName") }.getOrNull()
         if (lib == null || !File(tmp, File(lib).name).isFile) {
             tmp.deleteRecursively()
-            error("That file is not an AdrenoTools driver package.")
+            error("That file is not a driver package. It must be a .zip with a meta.json and the driver in it.")
         }
         tmp.listFiles()?.forEach { it.setReadOnly() }
         dir(c, id).deleteRecursively()
@@ -208,7 +214,7 @@ object Driver {
     fun resolve(c: Context, s: Sys): Pair<String, String> {
         val none = "" to ""
         val id = selected(c, s)
-        if (id == SYSTEM || s.id in Store.prefs(c).getStringSet(CRASHED, emptySet())!! || !isAdreno()) return none
+        if (id == SYSTEM || s.id in Store.prefs(c).getStringSet(CRASHED, emptySet())!!) return none
         if (id == TURNIP_N64 && Build.VERSION.SDK_INT < 30) return none
         val asset = when (id) { TURNIP -> "turnip.zip"; TURNIP_N64 -> "turnip_n64.zip"; else -> null }
         if (asset != null && name(c, id) == null) c.assets.open(asset).use { install(c, id, it) }

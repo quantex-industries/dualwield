@@ -34,6 +34,7 @@ class GameActivity : Activity() {
     private lateinit var sys: Sys
     private lateinit var rom: File
     private lateinit var view: SurfaceView
+    private lateinit var engine: Engine
     private val ui = Handler(Looper.getMainLooper())
     private val displays by lazy { getSystemService(DisplayManager::class.java) }
     private var bottom: BottomScreen? = null
@@ -49,13 +50,15 @@ class GameActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        Feedback.load(this)
         val path = intent.getStringExtra("path")
         if (path == null) { finish(); return }
         rom = File(path)
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
+        engine = if (sys == Sys.SWITCH) SwitchEngine(this, ::onNativeEvent) else CoreEngine
         val p = Store.prefs(this)
         swap = p.getBoolean("swap_${sys.id}", false)
-        input = InputMapper(Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
+        input = InputMapper(engine, Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = SurfaceView(this).apply {
@@ -78,7 +81,7 @@ class GameActivity : Activity() {
     private val speedLog = object : Runnable {
         override fun run() {
             if (closing || isDestroyed) return
-            if (resumed && !menuOpen && Logs.active) Logs.add("Speed: ${"%.1f".format(Native.fps())} fps")
+            if (resumed && !menuOpen && Logs.active) Logs.add("Speed: ${"%.1f".format(engine.fps())} fps")
             ui.postDelayed(this, 10_000)
         }
     }
@@ -91,7 +94,7 @@ class GameActivity : Activity() {
         val name = rom.nameWithoutExtension
         val sram = File(Store.saves(sys), "$name.srm")
         // First run: pick up an existing battery save stored next to the game.
-        if (!sram.exists() && sys != Sys.PS2) listOf("sav", "srm").map { File(rom.parentFile, "$name.$it") }
+        if (!sram.exists() && sys != Sys.PS2 && engine.libretro) listOf("sav", "srm").map { File(rom.parentFile, "$name.$it") }
             .firstOrNull { it.isFile }?.copyTo(sram)
 
         val p = Store.prefs(this)
@@ -112,6 +115,7 @@ class GameActivity : Activity() {
         val driver = if (driverName.isEmpty()) "system" else Driver.name(this, Driver.selected(this, sys))
         Logs.start(this, "${sys.label}: ${rom.name}\nGraphics driver: $driver\nCore options: $options\nLeft stick as D-pad: ${Controls.stickAsDpad(this, sys, rom.name)}")
         ui.postDelayed(speedLog, 10_000)
+        (engine as? SwitchEngine)?.let { it.play(game, Store.cleanTitle(name), driverDir, driverName, options); return }
         val libs = applicationInfo.nativeLibraryDir
         Native.start(this, sys.ordinal, arrayOf(
             "$libs/libcore_${sys.core}.so", game.path, Store.system.path, Store.saves(sys).path, sram.path,
@@ -123,8 +127,8 @@ class GameActivity : Activity() {
 
     private inner class SurfaceLink(val index: Int) : SurfaceHolder.Callback {
         override fun surfaceCreated(h: SurfaceHolder) {}
-        override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) = Native.setSurface(index, h.surface)
-        override fun surfaceDestroyed(h: SurfaceHolder) = Native.setSurface(index, null)
+        override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) = engine.setSurface(index, h.surface)
+        override fun surfaceDestroyed(h: SurfaceHolder) = engine.setSurface(index, null)
     }
 
     // ------------------------------------------------------------ second screen
@@ -143,6 +147,12 @@ class GameActivity : Activity() {
         bottom?.dismiss()
         bottom = null
         if (target != null) bottom = runCatching { BottomScreen(target).also { it.show() } }.getOrNull()
+        syncTop()
+    }
+
+    /** The Switch engine draws to one window and only moves to another when that one is gone. */
+    private fun syncTop() {
+        if (!engine.libretro) view.visibility = if (swap && bottom != null) View.INVISIBLE else View.VISIBLE
     }
 
     private inner class BottomScreen(display: Display) : Presentation(this, display) {
@@ -157,7 +167,7 @@ class GameActivity : Activity() {
                 holder.addCallback(SurfaceLink(1))
                 setOnTouchListener { _, e -> touch(1, e) }
             }
-            panel = NowPlaying(context, Store.Game(rom, sys), object : NowPlaying.Actions {
+            panel = NowPlaying(context, Store.Game(rom, sys), engine.libretro, object : NowPlaying.Actions {
                 override fun stateFile(slot: Int) = this@GameActivity.stateFile(slot)
                 override fun save(slot: Int) {
                     this@GameActivity.slot = slot
@@ -183,7 +193,7 @@ class GameActivity : Activity() {
 
         private fun tick() {
             if (!isShowing && bottom !== this && bottom != null) return
-            panel.fps(Native.fps())
+            panel.fps(engine.fps())
             if (!closing) ui.postDelayed({ if (bottom === this) tick() }, 1000)
         }
     }
@@ -195,14 +205,14 @@ class GameActivity : Activity() {
     private fun applyDisplay() {
         val p = Store.prefs(this)
         val wide = Picture.wide(this)
-        Native.setDisplay(p.getInt("filter", 0), p.getBoolean("integer", false), swap, wide, Picture.match(this))
+        engine.setDisplay(p.getInt("filter", 0), p.getBoolean("integer", false), swap, wide, Picture.match(this))
     }
 
     private fun toggleWide() {
         val on = !Picture.wide(this)
         Picture.setWide(this, on)
         applyDisplay()
-        for ((k, v) in Picture.options(this, sys)) Native.setOption(k, v)
+        for ((k, v) in Picture.options(this, sys)) engine.setOption(k, v)
         wideCode?.let { Native.setCheat(it, on) }
         if (sys == Sys.PS2 || (sys == Sys.NDS && wideCode != null && !on)) toast("Restart the game to finish the change")
     }
@@ -210,7 +220,7 @@ class GameActivity : Activity() {
     private fun toggleMatch() {
         Picture.setMatch(this, !Picture.match(this))
         applyDisplay()
-        for ((k, v) in Picture.options(this, sys)) Native.setOption(k, v)
+        for ((k, v) in Picture.options(this, sys)) engine.setOption(k, v)
         if (sys == Sys.N64) toast("Applies the next time you start the game")
     }
 
@@ -219,30 +229,44 @@ class GameActivity : Activity() {
         Store.prefs(this).edit().putBoolean("swap_${sys.id}", swap).commit()
         applyDisplay()
         bottom?.refresh()
+        syncTop()
     }
 
-    private fun toggleFast() { fast = !fast; Native.setFastForward(fast); bottom?.refresh() }
+    private fun toggleFast() { fast = !fast; engine.setFastForward(fast); bottom?.refresh() }
     private fun stateFile(n: Int = slot) = File(Store.states(sys), "${rom.nameWithoutExtension}.state$n")
     private fun saveState() {
+        if (!engine.libretro) return
         if (!swap) NowPlaying.snapshot(view, stateFile()) { bottom?.refresh() }
         Native.saveState(stateFile().path)
     }
-    private fun loadState() = Native.loadState(stateFile().path)
+    private fun loadState() { if (engine.libretro) Native.loadState(stateFile().path) }
 
     private fun showMenu(selected: Int = 0) {
         if (menuOpen || controlsOpen || closing) return
-        val filters = arrayOf("Sharp", "Smooth", "Pixel exact")
-        val filter = Store.prefs(this).getInt("filter", 0)
-        val integer = Store.prefs(this).getBoolean("integer", false)
         val items = mutableListOf(
             MenuItem("Resume", null, "play") {},
+        )
+        // Switch games save by themselves, and their picture is 16:9 already.
+        if (engine.libretro) items += listOf(
             MenuItem("Save state", "Slot $slot", "save", ::saveState),
             MenuItem("Load state", "Slot $slot", "load", ::loadState),
             MenuItem("Change slot", "$slot of 5", "slot") { nextSlot(); reopen(3) },
-            MenuItem("Fast forward", if (fast) "On" else "Off", "fast", ::toggleFast),
         )
+        items += MenuItem("Fast forward", if (fast) "On" else "Off", "fast", ::toggleFast)
         val open = selected
         if (bottom != null) items += MenuItem("Swap screens", null, "swap", ::toggleSwap)
+        if (engine.libretro) pictureItems(items)
+        items += MenuItem("Controls", null, "remap", ::showControls)
+        items += MenuItem("${sys.label} settings", null, "gear") { showOptions() }
+        items += MenuItem("Restart game", null, "restart") { engine.reset() }
+        items += MenuItem("Quit game", null, "quit") { shutdown() }
+        dialog(Store.cleanTitle(rom.nameWithoutExtension), items, open)
+    }
+
+    private fun pictureItems(items: MutableList<MenuItem>) {
+        val filters = arrayOf("Sharp", "Smooth", "Pixel exact")
+        val filter = Store.prefs(this).getInt("filter", 0)
+        val integer = Store.prefs(this).getBoolean("integer", false)
         val at = items.size
         items += MenuItem("Picture", filters[filter], "picture") {
             Store.prefs(this).edit().putInt("filter", (filter + 1) % 3).commit(); applyDisplay(); reopen(at)
@@ -256,11 +280,6 @@ class GameActivity : Activity() {
         if (!wide && (sys == Sys.NDS || sys == Sys.GBA)) items += MenuItem("Whole-number scaling", if (integer) "On" else "Off", "scale") {
             Store.prefs(this).edit().putBoolean("integer", !integer).commit(); applyDisplay(); reopen(at + 3)
         }
-        items += MenuItem("Controls", null, "remap", ::showControls)
-        items += MenuItem("${sys.label} settings", null, "gear") { showOptions() }
-        items += MenuItem("Restart game", null, "restart") { Native.reset() }
-        items += MenuItem("Quit game", null, "quit") { shutdown() }
-        dialog(Store.cleanTitle(rom.nameWithoutExtension), items, open)
     }
 
     private fun reopen(at: Int) { ui.post { showMenu(at) } }
@@ -269,7 +288,7 @@ class GameActivity : Activity() {
         controlsOpen = true
         updatePause()
         controlsMenu(game = sys to rom.name) {
-            input = InputMapper(Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
+            input = InputMapper(engine, Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
             controlsOpen = false
             updatePause()
             hideBars()
@@ -287,7 +306,7 @@ class GameActivity : Activity() {
     } }
 
     private fun showOptions(selected: Int = 0) {
-        val all = JSONArray(Native.options())
+        val all = JSONArray(engine.options())
         val rows = (0 until all.length()).map { all.getJSONObject(it) }
         ui.post { dialog("${sys.label} settings", rows.mapIndexed { i, o ->
             val v = o.getJSONArray("values")
@@ -297,7 +316,7 @@ class GameActivity : Activity() {
                 ui.post { dialog(o.getString("label"), choices.mapIndexed { k, c ->
                     MenuItem(c.getString(1), null, if (k == current) "check" else null) {
                         val value = c.getString(0)
-                        Native.setOption(o.getString("key"), value)
+                        engine.setOption(o.getString("key"), value)
                         Store.prefs(this).edit().putString("opt_${sys.id}/${o.getString("key")}", value).commit()
                         if (o.getString("label").contains("restart", true)) toast("Applies the next time you start the game")
                         showOptions(i)
@@ -316,7 +335,7 @@ class GameActivity : Activity() {
     private fun updatePause() {
         val pause = !resumed || menuOpen || controlsOpen
         if (pause) releaseInput()
-        Native.setPaused(pause)
+        engine.setPaused(pause)
     }
 
     // ------------------------------------------------------------ input
@@ -328,7 +347,7 @@ class GameActivity : Activity() {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 2
             else -> return true
         }
-        Native.touch(window, e.x, e.y, action)
+        engine.touch(window, e.x, e.y, action)
         return true
     }
 
@@ -349,7 +368,7 @@ class GameActivity : Activity() {
 
     private fun releaseInput() {
         if (::input.isInitialized) input.release()
-        Native.touch(0, 0f, 0f, 2)
+        engine.touch(0, 0f, 0f, 2)
     }
 
     // ------------------------------------------------------------ native events
@@ -414,12 +433,12 @@ class GameActivity : Activity() {
     private fun shutdown() {
         if (closing) return
         closing = true
-        Logs.add("Game closed at %.0f fps".format(Native.fps()))
+        Logs.add("Game closed at %.0f fps".format(engine.fps()))
         Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
         bottom?.dismiss()
         bottom = null
         thread {
-            Native.stop(6000)
+            engine.stop(6000)
             ui.post {
                 finishAndRemoveTask()
                 ui.postDelayed({ Process.killProcess(Process.myPid()) }, 250)
@@ -431,7 +450,7 @@ class GameActivity : Activity() {
         if (::sys.isInitialized) {
             displays.unregisterDisplayListener(displayListener)
             runCatching { unregisterReceiver(stopReceiver) }
-            if (!closing) { Native.stop(3000); Process.killProcess(Process.myPid()) }
+            if (!closing) { engine.stop(3000); Process.killProcess(Process.myPid()) }
         }
         super.onDestroy()
     }

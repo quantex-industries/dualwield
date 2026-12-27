@@ -8,3 +8,4 @@ bcac4ee630ff57a271987c4f20ee6d2b565813e58a69d140c28dd7487e6cf97a *app/src/main/j
 c83f4b79f32166d3596cbaae73cb8df8b66d2ee5782ca64e316e35bb1f5de5b1 *app/src/main/assets/pcsx2_resources.zip
 e634db0f929e2205e95511c769071817d0390180ec72c8e690bc76375e813715 *app/src/main/assets/turnip.zip
 f65b2d3353fd4aa7190bb5426b94468e99ffea7a58a830bc0c4651db89353227 *app/src/main/assets/turnip_n64.zip
+d91e4e1503070d2cfede1ef5bfacaf3a86d296235fff31430e41af4a5fc10669 *app/src/main/jniLibs/arm64-v8a/libyuzu-android.so

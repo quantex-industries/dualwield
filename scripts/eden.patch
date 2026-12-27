@@ -1,0 +1,15 @@
+Use the normal Vulkan loader when libadrenotools cannot open the driver. Changed by DualWield, 2026-12-27.
+
+--- a/src/android/app/src/main/jni/native.cpp
++++ b/src/android/app/src/main/jni/native.cpp
+@@ -153,5 +153,10 @@
+                                             nullptr, nullptr, file_redirect_dir_, nullptr);
+     }
+ 
++    // libadrenotools does not work on every device.
++    if (!handle) {
++        handle = dlopen("libvulkan.so", RTLD_NOW);
++    }
++
+     m_vulkan_library = std::make_shared<Common::DynamicLibrary>(handle);
+ #endif
