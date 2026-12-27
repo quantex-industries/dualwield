@@ -29,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var action: TextView
     private lateinit var tabs: LinearLayout
     private var scanning = false
+    private var iisuPending = false
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -63,7 +64,11 @@ class MainActivity : Activity() {
 
     private fun tabParams() = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
 
-    override fun onResume() { super.onResume(); refresh() }
+    override fun onResume() {
+        super.onResume()
+        refresh()
+        if (iisuPending && Store.hasAccess(this)) { iisuPending = false; addToIisu() }
+    }
 
     private fun select(s: Sys?) {
         tab = s
@@ -142,7 +147,7 @@ class MainActivity : Activity() {
         val biosCount = Store.bios.listFiles()?.count { it.isFile } ?: 0
         val items = listOf<Pair<String, () -> Unit>>(
             "Graphics driver: $driverName" to ::chooseDriver,
-            "Set up launching from iiSU" to { thread { val m = Iisu.export(this); runOnUiThread { message("iiSU", m) } } },
+            "Add DualWield to iiSU" to ::addToIisu,
             "Add a game folder" to ::pickFolder,
             "Add a PS2 BIOS (${if (biosCount == 0) "none yet" else "$biosCount files"})" to { pickFile(REQ_BIOS) },
             "Face buttons: ${if (labels) "match the letters" else "match the position"}" to {
@@ -155,6 +160,16 @@ class MainActivity : Activity() {
             },
         )
         AlertDialog.Builder(this).setTitle("Settings").setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
+    }
+
+    private fun addToIisu() {
+        if (!Store.hasAccess(this)) {
+            iisuPending = true
+            AlertDialog.Builder(this).setTitle("iiSU").setMessage("DualWield needs file access to add itself to iiSU's emulator list. Turn it on in the next screen, then come back.")
+                .setPositiveButton("Continue") { _, _ -> requestAccess() }.setNegativeButton("Cancel") { _, _ -> iisuPending = false }.show()
+            return
+        }
+        thread { val m = Iisu.install(this); runOnUiThread { message("iiSU", m) } }
     }
 
     private fun chooseDriver() {

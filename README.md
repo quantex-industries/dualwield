@@ -25,7 +25,7 @@ Component `dev.dualwield.emu/.LaunchActivity`. Pass the game as VIEW data (`cont
 
     adb shell am start -n dev.dualwield.emu/.LaunchActivity -e system nds -e rom /sdcard/ROMs/nds/game.nds
 
-For iiSU, use Settings > "Set up launching from iiSU" in the app.
+For iiSU, use Settings > "Add DualWield to iiSU" in the app. It adds DualWield to iiSU's emulator lists and keeps the originals in `/sdcard/DualWield/iisu-backup`. Restart the device afterwards, then choose DualWield in each console's settings.
 
 ## Building
 
