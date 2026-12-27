@@ -21,7 +21,7 @@ A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and ot
 - Controls: one remappable layout for every system, with shortcuts for the menu, save states and fast forward. "Test buttons and sticks" shows what the controller sends. 
 - Widescreen (on by default): fills the screen in every system. PS2 games with a patch, and the N64 and DS games listed in `app/src/main/assets/widescreen.tsv`, also show a wider view. Everything else is stretched.
 - Match screen resolution (on by default): N64 and PS2 draw at about the screen's own resolution. Turn it off if a game runs slowly. DS and GBA always draw at the console's resolution.
-- The left stick works as the D-pad in DS and GBA games, which have no stick. Change this in Controls.
+- The left stick works as the D-pad in DS and GBA games, which have no stick, and in the Budokai Tenkaichi games, whose menus only read the D-pad. Change this for all games in Controls, or for one game in its own menu > Controls.
 - Test log: Settings > Test log > Share log makes one text file with buttons, sticks, screens, graphics driver and errors. It includes game names and stays on the device until you share it.
 - PS2 BIOS: add a `.bin`, `.zip` or `.7z` dumped from your own console in Settings.
 - Graphics driver: bundled Mesa Turnip for Adreno 6xx/7xx through libadrenotools, the system driver, or any AdrenoTools package. N64 has its own choice and its own bundled Turnip build, because ParaLLEl-RDP stays black on Adreno 740 with others. If a start crashes with a custom driver, that system uses the system driver next time.

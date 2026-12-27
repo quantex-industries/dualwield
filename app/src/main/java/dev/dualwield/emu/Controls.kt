@@ -46,6 +46,14 @@ class Controls private constructor(private val map: MutableMap<Target, List<Stri
      * share it instead: trading would take the analog stick away from the game, which then only sees the D-pad.
      */
     fun assign(t: Target, input: String) {
+        // Two sticks change places as a whole. Trading single directions would leave both sticks half mapped.
+        if (t.axis >= 0 && input in STICK_INPUTS && Target.entries.any { it.axis >= 0 && it.axis / 2 != t.axis / 2 && input in inputs(it) }) {
+            for (l in Target.entries.filter { it.axis in 0..1 }) {
+                val r = Target.entries.first { it.axis == l.axis + 2 && it.sign == l.sign }
+                val old = inputs(l); map[l] = inputs(r); map[r] = old
+            }
+            if (input in inputs(t)) return
+        }
         val owners = Target.entries.filter { it != t && input in inputs(it) }
         val alike = owners.firstOrNull { (it.axis >= 0) == (t.axis >= 0) }
         when {
@@ -69,6 +77,20 @@ class Controls private constructor(private val map: MutableMap<Target, List<Stri
         }
     }
 
+    /**
+     * Until 0.1.4, giving one stick to the other traded single directions, so "up" and "down" could end up on different
+     * axes. No one plays like that: both sticks go back to normal. Sticks that were swapped as a whole stay swapped.
+     */
+    private fun untangleSticks(standard: Map<Target, List<String>>) {
+        val sticks = Target.entries.filter { it.axis >= 0 }
+        val tangled = sticks.filter { it.sign < 0 }.any { neg ->
+            val a = inputs(neg).filter { it in STICK_INPUTS }
+            val b = inputs(sticks.first { it.axis == neg.axis && it.sign > 0 }).filter { it in STICK_INPUTS }
+            a.isNotEmpty() && b.isNotEmpty() && a.none { i -> b.any { it.dropLast(1) == i.dropLast(1) && it != i } }
+        }
+        if (tangled) for (t in sticks) map[t] = standard[t].orEmpty()
+    }
+
     fun swapFaceButtons() {
         for ((p, q) in listOf(Target.A to Target.B, Target.X to Target.Y)) { val a = inputs(p); map[p] = inputs(q); map[q] = a }
     }
@@ -76,12 +98,13 @@ class Controls private constructor(private val map: MutableMap<Target, List<Stri
     fun save(c: Context) {
         val o = JSONObject()
         for (t in Target.entries) o.put(t.name, JSONArray(inputs(t)))
-        Store.prefs(c).edit().putString(KEY, o.toString()).putBoolean(SHARED, true).commit()
+        Store.prefs(c).edit().putString(KEY, o.toString()).putBoolean(SHARED, true).putBoolean(WHOLE, true).commit()
     }
 
     companion object {
         private const val KEY = "controls"
         private const val SHARED = "controls_shared"  // saved since sticks and buttons share inputs
+        private const val WHOLE = "controls_whole"    // saved since sticks change places as a whole
         private val DEFAULT_AXES = listOf(MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
             MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS, MotionEvent.AXIS_BRAKE)
 
@@ -95,12 +118,25 @@ class Controls private constructor(private val map: MutableMap<Target, List<Stri
         }
         fun setStickDpad(c: Context, mode: StickDpad) { Store.prefs(c).edit().putString("stick_dpad_mode", mode.name).commit() }
 
-        /** Auto: DS and Game Boy consoles have no stick, so theirs moves the D-pad. N64 and PS2 get the real stick. */
-        fun stickAsDpad(c: Context, s: Sys) = when (stickDpad(c)) {
-            StickDpad.AUTO -> s == Sys.NDS || s == Sys.GBA
-            StickDpad.ON -> true
-            StickDpad.OFF -> false
+        /** PS2 games whose menus only read the D-pad, and where the stick and the D-pad do the same in play. */
+        private val DPAD_GAMES = Regex("budokai tenkaichi|sparking! (neo|meteor)", RegexOption.IGNORE_CASE)
+
+        private fun gameKey(s: Sys, game: String) = "stick_dpad/${s.id}/$game"
+
+        /**
+         * What was chosen for this [game] (its file name) comes first, then the general setting.
+         * Auto: DS and Game Boy consoles have no stick, so theirs moves the D-pad. N64 and PS2 get the real stick.
+         */
+        fun stickAsDpad(c: Context, s: Sys, game: String): Boolean {
+            val p = Store.prefs(c)
+            if (p.contains(gameKey(s, game))) return p.getBoolean(gameKey(s, game), false)
+            return when (stickDpad(c)) {
+                StickDpad.AUTO -> s == Sys.NDS || s == Sys.GBA || (s == Sys.PS2 && DPAD_GAMES.containsMatchIn(game))
+                StickDpad.ON -> true
+                StickDpad.OFF -> false
+            }
         }
+        fun setStickAsDpad(c: Context, s: Sys, game: String, on: Boolean) { Store.prefs(c).edit().putBoolean(gameKey(s, game), on).commit() }
 
         fun load(c: Context): Controls {
             val p = Store.prefs(c)
@@ -113,6 +149,7 @@ class Controls private constructor(private val map: MutableMap<Target, List<Stri
             }
             return Controls(map).apply {
                 if (p.contains(KEY) && !p.getBoolean(SHARED, false)) returnSticks(defaults(false))
+                if (p.contains(KEY) && !p.getBoolean(WHOLE, false)) untangleSticks(defaults(false))
             }
         }
 
@@ -215,12 +252,16 @@ class InputMapper(private val controls: Controls, private val stickAsDpad: Boole
     }
 
     private val traced = HashMap<Int, List<Int>>()
+    private var nextTrace = 0L
 
-    /** For the test log: one line whenever an axis moves by a noticeable step. */
+    /** For the test log: where the axes are, at most twice a second, and always when all of them come to rest. */
     private fun trace(e: MotionEvent, axes: List<Int>) {
         if (!Logs.active) return
-        val steps = axes.map { (e.getAxisValue(it) * 4).roundToInt() }
-        if (traced.put(e.deviceId, steps) == steps) return
+        val steps = axes.map { (e.getAxisValue(it) * 2).roundToInt() }
+        val now = SystemClock.uptimeMillis()
+        if (traced[e.deviceId] == steps || (now < nextTrace && steps.any { it != 0 })) return
+        traced[e.deviceId] = steps
+        nextTrace = now + 500
         Logs.add("Axes from ${e.deviceId}: " + axes.joinToString(" ") { "${MotionEvent.axisToString(it).removePrefix("AXIS_")}=${"%.2f".format(e.getAxisValue(it))}" } +
             " -> game gets left ${"%.2f,%.2f".format(sent[0], sent[1])} right ${"%.2f,%.2f".format(sent[2], sent[3])} buttons ${down.joinToString().ifEmpty { "none" }}")
     }
@@ -266,13 +307,14 @@ class InputMapper(private val controls: Controls, private val stickAsDpad: Boole
 }
 
 /** The remapping screen, shared by the library and the in-game menu. */
-fun Activity.controlsMenu(selected: Int = 0, onClosed: () -> Unit = {}) {
+fun Activity.controlsMenu(selected: Int = 0, game: Pair<Sys, String>? = null, onClosed: () -> Unit = {}) {
     val controls = Controls.load(this)
     val targets = Controls.Target.entries
     val ui = Handler(Looper.getMainLooper())
     var picked = false
-    fun again(i: Int) { ui.post { controlsMenu(i, onClosed) } }
+    fun again(i: Int) { ui.post { controlsMenu(i, game, onClosed) } }
     val dpad = Controls.stickDpad(this)
+    val here = game?.let { Controls.stickAsDpad(this, it.first, it.second) }
     val extra = targets.size
     val items = targets.mapIndexed { i, t ->
         MenuItem(t.label, controls.describe(t), "gamepad") {
@@ -283,9 +325,11 @@ fun Activity.controlsMenu(selected: Int = 0, onClosed: () -> Unit = {}) {
             }
         }
     } + MenuItem("Swap A/B and X/Y", null, "swap") { picked = true; controls.swapFaceButtons(); controls.save(this); again(extra) } +
-        MenuItem("Left stick also works as D-pad", dpad.label, "pad") {
+        MenuItem(if (game == null) "Left stick also works as D-pad" else "Left stick also works as D-pad in this game",
+            if (here == null) dpad.label else if (here) "On" else "Off", "pad") {
             picked = true
-            Controls.setStickDpad(this, Controls.Companion.StickDpad.entries.let { it[(dpad.ordinal + 1) % it.size] })
+            if (game != null) Controls.setStickAsDpad(this, game.first, game.second, here != true)
+            else Controls.setStickDpad(this, Controls.Companion.StickDpad.entries.let { it[(dpad.ordinal + 1) % it.size] })
             again(extra + 1)
         } +
         MenuItem("Test buttons and sticks", null, "check") { picked = true; testInput { again(extra + 2) } } +

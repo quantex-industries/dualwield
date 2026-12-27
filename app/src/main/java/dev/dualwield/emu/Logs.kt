@@ -80,7 +80,8 @@ object Logs {
     private fun systemLog(): String = runCatching {
         // Android only lets an app read its own lines, from all of its processes.
         val p = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "4000").redirectErrorStream(true).start()
-        p.inputStream.bufferedReader().use { it.readText() }
+        // The PS2 core lists desktop keyboard shortcuts that do not exist here.
+        p.inputStream.bufferedReader().useLines { all -> all.filter { "Invalid binding: 'Keyboard" !in it }.joinToString("\n") }
     }.getOrElse { "The system log could not be read: ${it.message}" }
 
     /** Builds one text file off the main thread and opens Android's share sheet. */

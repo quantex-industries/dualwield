@@ -55,7 +55,7 @@ class GameActivity : Activity() {
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
         val p = Store.prefs(this)
         swap = p.getBoolean("swap_${sys.id}", false)
-        input = InputMapper(Controls.load(this), Controls.stickAsDpad(this, sys), ::shortcut)
+        input = InputMapper(Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = SurfaceView(this).apply {
@@ -72,6 +72,15 @@ class GameActivity : Activity() {
         displays.registerDisplayListener(displayListener, ui)
         applyDisplay()
         thread { runCatching { boot() }.onFailure { onNativeEvent(EV_FATAL, it.message ?: "The game could not be started.") } }
+    }
+
+    /** The system log only holds the last game, so the speed also goes into each game's own log. */
+    private val speedLog = object : Runnable {
+        override fun run() {
+            if (closing || isDestroyed) return
+            if (resumed && !menuOpen && Logs.active) Logs.add("Speed: ${"%.1f".format(Native.fps())} fps")
+            ui.postDelayed(this, 10_000)
+        }
     }
 
     /** Off the main thread: unzipping and driver installation can take a moment. */
@@ -101,7 +110,8 @@ class GameActivity : Activity() {
         options += Picture.options(this, sys)
         for ((k, v) in p.all) if (k.startsWith("opt_${sys.id}/")) options[k.substringAfter('/')] = v.toString()
         val driver = if (driverName.isEmpty()) "system" else Driver.name(this, Driver.selected(this, sys))
-        Logs.start(this, "${sys.label}: ${rom.name}\nGraphics driver: $driver\nCore options: $options")
+        Logs.start(this, "${sys.label}: ${rom.name}\nGraphics driver: $driver\nCore options: $options\nLeft stick as D-pad: ${Controls.stickAsDpad(this, sys, rom.name)}")
+        ui.postDelayed(speedLog, 10_000)
         val libs = applicationInfo.nativeLibraryDir
         Native.start(this, sys.ordinal, arrayOf(
             "$libs/libcore_${sys.core}.so", game.path, Store.system.path, Store.saves(sys).path, sram.path,
@@ -258,8 +268,8 @@ class GameActivity : Activity() {
     private fun showControls() {
         controlsOpen = true
         updatePause()
-        controlsMenu {
-            input = InputMapper(Controls.load(this), Controls.stickAsDpad(this, sys), ::shortcut)
+        controlsMenu(game = sys to rom.name) {
+            input = InputMapper(Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
             controlsOpen = false
             updatePause()
             hideBars()
