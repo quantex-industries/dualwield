@@ -1,8 +1,13 @@
-Use the normal Vulkan loader when libadrenotools cannot open the driver. Changed by DualWield, 2026-12-27.
+Changed by DualWield, 2026-12-27:
+- Use the normal Vulkan loader when libadrenotools cannot open the driver.
+- Do not clear colour targets that have no attachment, which crashes some drivers.
+- Do minimum and maximum texture filtering in the shader when the driver lacks VK_EXT_sampler_filter_minmax.
 
+diff --git a/src/android/app/src/main/jni/native.cpp b/src/android/app/src/main/jni/native.cpp
+index abfc428..06d4681 100644
 --- a/src/android/app/src/main/jni/native.cpp
 +++ b/src/android/app/src/main/jni/native.cpp
-@@ -153,5 +153,10 @@
+@@ -180,6 +180,11 @@ void EmulationSession::InitializeGpuDriver(const std::string& hook_lib_dir,
                                              nullptr, nullptr, file_redirect_dir_, nullptr);
      }
  
@@ -13,3 +18,500 @@ Use the normal Vulkan loader when libadrenotools cannot open the driver. Changed
 +
      m_vulkan_library = std::make_shared<Common::DynamicLibrary>(handle);
  #endif
+ }
+diff --git a/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp b/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
+index 62a82dc..069ba52 100644
+--- a/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
++++ b/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
+@@ -367,6 +367,64 @@ Id ImageGatherSubpixelOffset(EmitContext& ctx, const IR::TextureInstInfo& info,
+     }
+ }
+ 
++/// Minimum or maximum of the texels that linear filtering would blend. The sampler itself is nearest.
++Id SampleReduced(EmitContext& ctx, const IR::TextureInstInfo& info, const IR::Value& index,
++                 Id coords, Id lod, const IR::Value& offset) {
++    const TextureDefinition& def{ctx.textures.at(info.descriptor_index)};
++    const bool is_array{info.type == TextureType::ColorArray2D};
++    const u32 dim{is_array ? 3U : 2U};
++    const Id texture{Texture(ctx, info, index)};
++    const Id image{ctx.OpImage(def.image_type, texture)};
++    const Id last_level{
++        ctx.OpISub(ctx.S32[1], ctx.OpImageQueryLevels(ctx.S32[1], image), ctx.SConst(1))};
++    const Id level{ctx.OpSClamp(ctx.S32[1],
++                                ctx.OpConvertFToS(ctx.S32[1], ctx.OpRoundEven(ctx.F32[1], lod)),
++                                ctx.SConst(0), last_level)};
++    const Id size{ctx.OpConvertUToF(ctx.F32[dim],
++                                    ctx.OpImageQuerySizeLod(ctx.U32[dim], image, level))};
++    // Texels that are closer than this to the sampled point are the only ones with any weight.
++    const Id nudge{ctx.Const(0x1p-9f)};
++    std::array<std::array<Id, 2>, 2> axis;
++    for (u32 i = 0; i < 2; ++i) {
++        const Id length{ctx.OpCompositeExtract(ctx.F32[1], size, i)};
++        const Id coord{ctx.OpCompositeExtract(ctx.F32[1], coords, i)};
++        const Id point{ctx.OpFSub(ctx.F32[1], ctx.OpFMul(ctx.F32[1], coord, length),
++                                  ctx.Const(0.5f))};
++        const Id low{ctx.OpFloor(ctx.F32[1], ctx.OpFAdd(ctx.F32[1], point, nudge))};
++        const Id high{ctx.OpCeil(ctx.F32[1], ctx.OpFSub(ctx.F32[1], point, nudge))};
++        const auto center{[&](Id texel) {
++            return ctx.OpFDiv(ctx.F32[1], ctx.OpFAdd(ctx.F32[1], texel, ctx.Const(0.5f)), length);
++        }};
++        axis[i] = {center(low), center(high)};
++    }
++    const ImageOperands operands(ctx, false, true, false, lod, offset);
++    Id result{};
++    for (u32 i = 0; i < 4; ++i) {
++        const Id x{axis[0][i & 1]};
++        const Id y{axis[1][i >> 1]};
++        const Id point{is_array ? ctx.OpCompositeConstruct(
++                                      ctx.F32[3], x, y,
++                                      ctx.OpCompositeExtract(ctx.F32[1], coords, 2U))
++                                : ctx.OpCompositeConstruct(ctx.F32[2], x, y)};
++        const Id texel{ctx.OpImageSampleExplicitLod(ctx.F32[4], texture, point, operands.Mask(),
++                                                    operands.Span())};
++        if (i == 0) {
++            result = texel;
++        } else if (def.reduction == 1) {
++            result = ctx.OpFMin(ctx.F32[4], result, texel);
++        } else {
++            result = ctx.OpFMax(ctx.F32[4], result, texel);
++        }
++    }
++    return result;
++}
++
++bool NeedsReduction(EmitContext& ctx, IR::Inst* inst, const IR::TextureInstInfo& info) {
++    return ctx.textures.at(info.descriptor_index).reduction != 0 &&
++           (info.type == TextureType::Color2D || info.type == TextureType::ColorArray2D) &&
++           !inst->GetAssociatedPseudoOperation(IR::Opcode::GetSparseFromOp);
++}
++
+ void AddOffsetToCoordinates(EmitContext& ctx, const IR::TextureInstInfo& info, Id& coords,
+                             Id offset) {
+     if (!Sirit::ValidId(offset)) {
+@@ -504,6 +562,15 @@ Id EmitBoundImageWrite(EmitContext&) {
+ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
+                               Id bias_lc, const IR::Value& offset) {
+     const auto info{inst->Flags<IR::TextureInstInfo>()};
++    if (NeedsReduction(ctx, inst, info)) {
++        Id lod{ctx.f32_zero_value};
++        if (ctx.stage == Stage::Fragment) {
++            const Id xy{ctx.OpVectorShuffle(ctx.F32[2], coords, coords, 0U, 1U)};
++            lod = ctx.OpCompositeExtract(
++                ctx.F32[1], ctx.OpImageQueryLod(ctx.F32[2], Texture(ctx, info, index), xy), 0U);
++        }
++        return Decorate(ctx, inst, SampleReduced(ctx, info, index, coords, lod, offset));
++    }
+     if (ctx.stage == Stage::Fragment) {
+         const ImageOperands operands(ctx, info.has_bias != 0, false, info.has_lod_clamp != 0,
+                                      bias_lc, offset);
+@@ -525,6 +592,9 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
+ Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
+                               Id lod, const IR::Value& offset) {
+     const auto info{inst->Flags<IR::TextureInstInfo>()};
++    if (NeedsReduction(ctx, inst, info)) {
++        return Decorate(ctx, inst, SampleReduced(ctx, info, index, coords, lod, offset));
++    }
+     const ImageOperands operands(ctx, false, true, false, lod, offset);
+ 
+     Id result = Emit(&EmitContext::OpImageSparseSampleExplicitLod,
+diff --git a/src/shader_recompiler/backend/spirv/spirv_emit_context.cpp b/src/shader_recompiler/backend/spirv/spirv_emit_context.cpp
+index 169e83d..e270a12 100644
+--- a/src/shader_recompiler/backend/spirv/spirv_emit_context.cpp
++++ b/src/shader_recompiler/backend/spirv/spirv_emit_context.cpp
+@@ -1375,6 +1375,7 @@ void EmitContext::DefineTextures(const Info& info, u32& binding, u32& scaling_in
+             .image_type = image_type,
+             .count = desc.count,
+             .is_multisample = desc.is_multisample,
++            .reduction = profile.need_sampler_reduction ? desc.reduction : 0,
+         });
+         if (profile.supported_spirv >= 0x00010400) {
+             interfaces.push_back(id);
+diff --git a/src/shader_recompiler/backend/spirv/spirv_emit_context.h b/src/shader_recompiler/backend/spirv/spirv_emit_context.h
+index de56809..81235a4 100644
+--- a/src/shader_recompiler/backend/spirv/spirv_emit_context.h
++++ b/src/shader_recompiler/backend/spirv/spirv_emit_context.h
+@@ -41,6 +41,7 @@ struct TextureDefinition {
+     Id image_type;
+     u32 count;
+     bool is_multisample;
++    u32 reduction;
+ };
+ 
+ struct TextureBufferDefinition {
+diff --git a/src/shader_recompiler/environment.h b/src/shader_recompiler/environment.h
+index 0a6e4bf..1f23307 100644
+--- a/src/shader_recompiler/environment.h
++++ b/src/shader_recompiler/environment.h
+@@ -81,6 +81,11 @@ public:
+ 
+     [[nodiscard]] virtual bool IsTexturePixelFormatInteger(u32 raw_handle) = 0;
+ 
++    /// Reduction of a linearly filtered sampler: 0 average, 1 minimum, 2 maximum
++    [[nodiscard]] virtual u32 ReadSamplerReduction([[maybe_unused]] u32 raw_handle) {
++        return 0;
++    }
++
+     [[nodiscard]] virtual u32 ReadViewportTransformState() = 0;
+ 
+     [[nodiscard]] virtual u32 TextureBoundBuffer() const = 0;
+diff --git a/src/shader_recompiler/ir_opt/texture_pass.cpp b/src/shader_recompiler/ir_opt/texture_pass.cpp
+index 55b6f72..7df5a5e 100644
+--- a/src/shader_recompiler/ir_opt/texture_pass.cpp
++++ b/src/shader_recompiler/ir_opt/texture_pass.cpp
+@@ -297,6 +297,15 @@ static inline TexturePixelFormat ReadTexturePixelFormatCached(Environment& env,
+                                                                 const ConstBufferAddr& cbuf) {
+     return env.ReadTexturePixelFormat(GetTextureHandleCached(env, cbuf));
+ }
++static inline u32 ReadSamplerReduction(Environment& env, const IR::Inst& inst, TextureType type,
++                                       const ConstBufferAddr& cbuf) {
++    if ((inst.GetOpcode() != IR::Opcode::ImageSampleImplicitLod &&
++         inst.GetOpcode() != IR::Opcode::ImageSampleExplicitLod) ||
++        (type != TextureType::Color2D && type != TextureType::ColorArray2D)) {
++        return 0;
++    }
++    return env.ReadSamplerReduction(GetTextureHandleCached(env, cbuf));
++}
+ static inline bool IsTexturePixelFormatIntegerCached(Environment& env,
+                                                         const ConstBufferAddr& cbuf) {
+     return env.IsTexturePixelFormatInteger(GetTextureHandleCached(env, cbuf));
+@@ -566,6 +575,7 @@ public:
+         })};
+         // TODO: Read this from TIC
+         texture_descriptors[index].is_multisample |= desc.is_multisample;
++        texture_descriptors[index].reduction |= desc.reduction;
+         return index;
+     }
+ 
+@@ -797,6 +807,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
+                 });
+             } else {
+                 count = std::min(count, sampled_dynamic_cap);
++                const u32 reduction{ReadSamplerReduction(env, *inst, flags.type, cbuf)};
+                 index = descriptors.Add(TextureDescriptor{
+                     .type = flags.type,
+                     .is_depth = flags.is_depth != 0,
+@@ -810,6 +821,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
+                     .secondary_shift_left = cbuf.secondary_shift_left,
+                     .count = count,
+                     .size_shift = size_shift,
++                    .reduction = reduction,
+                 });
+             }
+             break;
+diff --git a/src/shader_recompiler/profile.h b/src/shader_recompiler/profile.h
+index ff19f07..2b2bb10 100644
+--- a/src/shader_recompiler/profile.h
++++ b/src/shader_recompiler/profile.h
+@@ -62,6 +62,8 @@ struct Profile {
+     /// coordinates with the 16.8 format in the ImageGather instruction than the Maxwell
+     /// architecture. Applying an offset does fix this mismatching rounding behaviour.
+     bool need_gather_subpixel_offset{};
++    /// Samplers can only average, so shaders have to do minimum and maximum filtering
++    bool need_sampler_reduction{};
+ 
+     /// OpFClamp is broken and OpFMax + OpFMin should be used instead
+     bool has_broken_spirv_clamp{};
+diff --git a/src/shader_recompiler/shader_info.h b/src/shader_recompiler/shader_info.h
+index dfacc06..a15065d 100644
+--- a/src/shader_recompiler/shader_info.h
++++ b/src/shader_recompiler/shader_info.h
+@@ -218,6 +218,7 @@ struct TextureDescriptor {
+     u32 secondary_shift_left;
+     u32 count;
+     u32 size_shift;
++    u32 reduction{}; ///< Sampler reduction to do in the shader: 1 minimum, 2 maximum
+ 
+     auto operator<=>(const TextureDescriptor&) const = default;
+ };
+diff --git a/src/video_core/renderer_opengl/gl_shader_cache.cpp b/src/video_core/renderer_opengl/gl_shader_cache.cpp
+index deedf1a..77ef089 100644
+--- a/src/video_core/renderer_opengl/gl_shader_cache.cpp
++++ b/src/video_core/renderer_opengl/gl_shader_cache.cpp
+@@ -54,7 +54,7 @@ using VideoCommon::LoadPipelines;
+ using VideoCommon::SerializePipeline;
+ using Context = ShaderContext::Context;
+ 
+-constexpr u32 CACHE_VERSION = 15;
++constexpr u32 CACHE_VERSION = 0x4457'0010;
+ 
+ template <typename Container>
+ auto MakeSpan(Container& container) {
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index d0f9809..e4bf558 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -62,7 +62,7 @@ using VideoCommon::FileEnvironment;
+ using VideoCommon::GenericEnvironment;
+ using VideoCommon::GraphicsEnvironment;
+ 
+-constexpr u32 CACHE_VERSION = 17;
++constexpr u32 CACHE_VERSION = 0x4457'0012;
+ constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
+ 
+ template <typename Container>
+@@ -428,6 +428,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
+                                        driver_id == VK_DRIVER_ID_MESA_RADV ||
+                                        driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS ||
+                                        driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA,
++        .need_sampler_reduction = !device.IsExtSamplerFilterMinmaxSupported(),
+ 
+         .has_broken_spirv_clamp = driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS,
+         .has_broken_spirv_position_input = driver_id == false,
+diff --git a/src/video_core/renderer_vulkan/vk_texture_cache.cpp b/src/video_core/renderer_vulkan/vk_texture_cache.cpp
+index f099db7..ce221f1 100644
+--- a/src/video_core/renderer_vulkan/vk_texture_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_texture_cache.cpp
+@@ -2329,6 +2329,7 @@ Sampler::Sampler(TextureCacheRuntime& runtime, const Tegra::Texture::TSCEntry& t
+         .format = VK_FORMAT_UNDEFINED,
+     };
+     const void* pnext = nullptr;
++    bool emulate_reduction = false;
+     if (has_custom_border_colors) {
+         pnext = &border_ci;
+         // Log extension usage for custom border color
+@@ -2345,18 +2346,22 @@ Sampler::Sampler(TextureCacheRuntime& runtime, const Tegra::Texture::TSCEntry& t
+     if (runtime.device.IsExtSamplerFilterMinmaxSupported()) {
+         pnext = &reduction_ci;
+     } else if (reduction_ci.reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE_EXT) {
+-        LOG_WARNING(Render_Vulkan, "VK_EXT_sampler_filter_minmax is required");
++        // Shaders that use this sampler combine the texels themselves.
++        emulate_reduction = true;
+     }
+     // Some games have samplers with garbage. Sanitize them here.
+-    const f32 max_anisotropy = std::clamp(tsc.MaxAnisotropy(), 1.0f, 16.0f);
++    const f32 max_anisotropy =
++        emulate_reduction ? 1.0f : std::clamp(tsc.MaxAnisotropy(), 1.0f, 16.0f);
+ 
+     const auto create_sampler = [&](const f32 anisotropy) {
+         return device.GetLogical().CreateSampler(VkSamplerCreateInfo{
+             .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+             .pNext = pnext,
+             .flags = 0,
+-            .magFilter = MaxwellToVK::Sampler::Filter(tsc.mag_filter),
+-            .minFilter = MaxwellToVK::Sampler::Filter(tsc.min_filter),
++            .magFilter = emulate_reduction ? VK_FILTER_NEAREST
++                                           : MaxwellToVK::Sampler::Filter(tsc.mag_filter),
++            .minFilter = emulate_reduction ? VK_FILTER_NEAREST
++                                           : MaxwellToVK::Sampler::Filter(tsc.min_filter),
+             .mipmapMode = MaxwellToVK::Sampler::MipmapMode(tsc.mipmap_filter),
+             .addressModeU = MaxwellToVK::Sampler::WrapMode(device, tsc.wrap_u, tsc.mag_filter),
+             .addressModeV = MaxwellToVK::Sampler::WrapMode(device, tsc.wrap_v, tsc.mag_filter),
+@@ -2377,7 +2382,7 @@ Sampler::Sampler(TextureCacheRuntime& runtime, const Tegra::Texture::TSCEntry& t
+     sampler = create_sampler(max_anisotropy);
+ 
+     const f32 max_anisotropy_default = static_cast<f32>(1U << tsc.max_anisotropy);
+-    if (max_anisotropy > max_anisotropy_default) {
++    if (!emulate_reduction && max_anisotropy > max_anisotropy_default) {
+         sampler_default_anisotropy = create_sampler(max_anisotropy_default);
+     }
+ }
+@@ -2431,6 +2436,7 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
+         images[num_images] = color_buffer->ImageHandle();
+         image_ranges[num_images] = MakeSubresourceRange(color_buffer);
+         rt_map[index] = num_images;
++        has_color[index] = true;
+         samples = color_buffer->Samples();
+         ++num_images;
+     }
+diff --git a/src/video_core/renderer_vulkan/vk_texture_cache.h b/src/video_core/renderer_vulkan/vk_texture_cache.h
+index 4bb9687..c88aea0 100644
+--- a/src/video_core/renderer_vulkan/vk_texture_cache.h
++++ b/src/video_core/renderer_vulkan/vk_texture_cache.h
+@@ -194,7 +194,9 @@ public:
+     }
+ 
+     [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {
+-        return (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
++        // Clearing a target without an attachment crashes some drivers.
++        return has_color[index] &&
++               (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+     }
+ 
+     [[nodiscard]] bool HasAspectDepthBit() const noexcept {
+@@ -219,6 +221,7 @@ private:
+     std::array<VkImage, 9> images{};
+     std::array<VkImageSubresourceRange, 9> image_ranges{};
+     std::array<size_t, NUM_RT> rt_map{};
++    std::array<bool, NUM_RT> has_color{};
+     bool has_depth{};
+     bool has_stencil{};
+     bool is_rescaled{};
+diff --git a/src/video_core/shader_environment.cpp b/src/video_core/shader_environment.cpp
+index 5f5633d..bae5ef1 100644
+--- a/src/video_core/shader_environment.cpp
++++ b/src/video_core/shader_environment.cpp
+@@ -200,6 +200,7 @@ void GenericEnvironment::Serialize(std::ofstream& file) const {
+     const u64 code_size{static_cast<u64>(CachedSizeBytes())};
+     const u64 num_texture_types{static_cast<u64>(texture_types.size())};
+     const u64 num_texture_pixel_formats{static_cast<u64>(texture_pixel_formats.size())};
++    const u64 num_sampler_reductions{static_cast<u64>(sampler_reductions.size())};
+     const u64 num_cbuf_values{static_cast<u64>(cbuf_values.size())};
+     const u64 num_cbuf_replacement_values{static_cast<u64>(cbuf_replacements.size())};
+ 
+@@ -207,6 +208,8 @@ void GenericEnvironment::Serialize(std::ofstream& file) const {
+         .write(reinterpret_cast<const char*>(&num_texture_types), sizeof(num_texture_types))
+         .write(reinterpret_cast<const char*>(&num_texture_pixel_formats),
+                sizeof(num_texture_pixel_formats))
++        .write(reinterpret_cast<const char*>(&num_sampler_reductions),
++               sizeof(num_sampler_reductions))
+         .write(reinterpret_cast<const char*>(&num_cbuf_values), sizeof(num_cbuf_values))
+         .write(reinterpret_cast<const char*>(&num_cbuf_replacement_values),
+                sizeof(num_cbuf_replacement_values))
+@@ -227,6 +230,10 @@ void GenericEnvironment::Serialize(std::ofstream& file) const {
+         file.write(reinterpret_cast<const char*>(&key), sizeof(key))
+             .write(reinterpret_cast<const char*>(&format), sizeof(format));
+     }
++    for (const auto& [key, reduction] : sampler_reductions) {
++        file.write(reinterpret_cast<const char*>(&key), sizeof(key))
++            .write(reinterpret_cast<const char*>(&reduction), sizeof(reduction));
++    }
+     for (const auto& [key, type] : cbuf_values) {
+         file.write(reinterpret_cast<const char*>(&key), sizeof(key))
+             .write(reinterpret_cast<const char*>(&type), sizeof(type));
+@@ -284,6 +291,22 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr,
+     return entry;
+ }
+ 
++u32 GenericEnvironment::ReadSamplerInfo(GPUVAddr tsc_addr, u32 tsc_limit, bool via_header_index,
++                                        u32 raw) {
++    const u32 index{Tegra::Texture::TexturePair(raw, via_header_index).second};
++    u32 result{};
++    if (index <= tsc_limit) {
++        Tegra::Texture::TSCEntry entry;
++        gpu_memory->ReadBlock(tsc_addr + index * sizeof(entry), &entry, sizeof(entry));
++        const bool is_linear{entry.mag_filter == Tegra::Texture::TextureFilter::Linear ||
++                             entry.min_filter == Tegra::Texture::TextureFilter::Linear};
++        const u32 filter{static_cast<u32>(entry.reduction_filter.Value())};
++        result = is_linear && filter <= 2 ? filter : 0;
++    }
++    sampler_reductions.emplace(raw, result);
++    return result;
++}
++
+ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
+                                          Tegra::MemoryManager& gpu_memory_,
+                                          Maxwell::ShaderType program, GPUVAddr program_base_,
+@@ -392,6 +415,13 @@ bool GraphicsEnvironment::IsTexturePixelFormatInteger(u32 handle) {
+         static_cast<VideoCore::Surface::PixelFormat>(ReadTexturePixelFormat(handle)));
+ }
+ 
++u32 GraphicsEnvironment::ReadSamplerReduction(u32 handle) {
++    const auto& regs{maxwell3d->regs};
++    const bool via_header_index{regs.sampler_binding == Maxwell::SamplerBinding::ViaHeaderBinding};
++    return ReadSamplerInfo(regs.tex_sampler.Address(), regs.tex_sampler.limit, via_header_index,
++                           handle);
++}
++
+ u32 GraphicsEnvironment::ReadViewportTransformState() {
+     const auto& regs{maxwell3d->regs};
+     viewport_transform_state = regs.viewport_scale_offset_enabled;
+@@ -447,6 +477,12 @@ bool ComputeEnvironment::IsTexturePixelFormatInteger(u32 handle) {
+         static_cast<VideoCore::Surface::PixelFormat>(ReadTexturePixelFormat(handle)));
+ }
+ 
++u32 ComputeEnvironment::ReadSamplerReduction(u32 handle) {
++    const auto& regs{kepler_compute->regs};
++    const auto& qmd{kepler_compute->launch_description};
++    return ReadSamplerInfo(regs.tsc.Address(), regs.tsc.limit, qmd.linked_tsc != 0, handle);
++}
++
+ u32 ComputeEnvironment::ReadViewportTransformState() {
+     return viewport_transform_state;
+ }
+@@ -455,12 +491,14 @@ void FileEnvironment::Deserialize(std::ifstream& file) {
+     u64 code_size{};
+     u64 num_texture_types{};
+     u64 num_texture_pixel_formats{};
++    u64 num_sampler_reductions{};
+     u64 num_cbuf_values{};
+     u64 num_cbuf_replacement_values{};
+     file.read(reinterpret_cast<char*>(&code_size), sizeof(code_size))
+         .read(reinterpret_cast<char*>(&num_texture_types), sizeof(num_texture_types))
+         .read(reinterpret_cast<char*>(&num_texture_pixel_formats),
+               sizeof(num_texture_pixel_formats))
++        .read(reinterpret_cast<char*>(&num_sampler_reductions), sizeof(num_sampler_reductions))
+         .read(reinterpret_cast<char*>(&num_cbuf_values), sizeof(num_cbuf_values))
+         .read(reinterpret_cast<char*>(&num_cbuf_replacement_values),
+               sizeof(num_cbuf_replacement_values))
+@@ -487,6 +525,13 @@ void FileEnvironment::Deserialize(std::ifstream& file) {
+             .read(reinterpret_cast<char*>(&format), sizeof(format));
+         texture_pixel_formats.emplace(key, format);
+     }
++    for (size_t i = 0; i < num_sampler_reductions; ++i) {
++        u32 key;
++        u32 reduction;
++        file.read(reinterpret_cast<char*>(&key), sizeof(key))
++            .read(reinterpret_cast<char*>(&reduction), sizeof(reduction));
++        sampler_reductions.emplace(key, reduction);
++    }
+     for (size_t i = 0; i < num_cbuf_values; ++i) {
+         u64 key;
+         u32 value;
+@@ -555,6 +600,11 @@ bool FileEnvironment::IsTexturePixelFormatInteger(u32 handle) {
+         static_cast<VideoCore::Surface::PixelFormat>(ReadTexturePixelFormat(handle)));
+ }
+ 
++u32 FileEnvironment::ReadSamplerReduction(u32 handle) {
++    const auto it{sampler_reductions.find(handle)};
++    return it != sampler_reductions.end() ? it->second : 0;
++}
++
+ u32 FileEnvironment::ReadViewportTransformState() {
+     return viewport_transform_state;
+ }
+diff --git a/src/video_core/shader_environment.h b/src/video_core/shader_environment.h
+index 183b6b9..aee3fe6 100644
+--- a/src/video_core/shader_environment.h
++++ b/src/video_core/shader_environment.h
+@@ -72,6 +72,8 @@ public:
+ protected:
+     std::optional<u64> TryFindSize();
+ 
++    u32 ReadSamplerInfo(GPUVAddr tsc_addr, u32 tsc_limit, bool via_header_index, u32 raw);
++
+     Tegra::Texture::TICEntry ReadTextureInfo(GPUVAddr tic_addr, u32 tic_limit,
+                                              bool via_header_index, u32 raw);
+ 
+@@ -81,6 +83,7 @@ protected:
+     std::vector<u64> code;
+     ankerl::unordered_dense::map<u32, Shader::TextureType> texture_types;
+     ankerl::unordered_dense::map<u32, Shader::TexturePixelFormat> texture_pixel_formats;
++    ankerl::unordered_dense::map<u32, u32> sampler_reductions;
+     ankerl::unordered_dense::map<u64, u32> cbuf_values;
+     ankerl::unordered_dense::map<u64, Shader::ReplaceConstant> cbuf_replacements;
+ 
+@@ -118,6 +121,8 @@ public:
+ 
+     Shader::TexturePixelFormat ReadTexturePixelFormat(u32 handle) override;
+ 
++    u32 ReadSamplerReduction(u32 handle) override;
++
+     bool IsTexturePixelFormatInteger(u32 handle) override;
+ 
+     u32 ReadViewportTransformState() override;
+@@ -144,6 +149,8 @@ public:
+ 
+     Shader::TexturePixelFormat ReadTexturePixelFormat(u32 handle) override;
+ 
++    u32 ReadSamplerReduction(u32 handle) override;
++
+     bool IsTexturePixelFormatInteger(u32 handle) override;
+ 
+     u32 ReadViewportTransformState() override;
+@@ -178,6 +185,8 @@ public:
+ 
+     [[nodiscard]] Shader::TexturePixelFormat ReadTexturePixelFormat(u32 handle) override;
+ 
++    [[nodiscard]] u32 ReadSamplerReduction(u32 handle) override;
++
+     [[nodiscard]] bool IsTexturePixelFormatInteger(u32 handle) override;
+ 
+     [[nodiscard]] u32 ReadViewportTransformState() override;
+@@ -203,6 +212,7 @@ private:
+     std::vector<u64> code;
+     ankerl::unordered_dense::map<u32, Shader::TextureType> texture_types;
+     ankerl::unordered_dense::map<u32, Shader::TexturePixelFormat> texture_pixel_formats;
++    ankerl::unordered_dense::map<u32, u32> sampler_reductions;
+     ankerl::unordered_dense::map<u64, u32> cbuf_values;
+     ankerl::unordered_dense::map<u64, Shader::ReplaceConstant> cbuf_replacements;
+     std::array<u32, 3> workgroup_size{};

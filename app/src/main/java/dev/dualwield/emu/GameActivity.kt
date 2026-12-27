@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -55,7 +56,7 @@ class GameActivity : Activity() {
         if (path == null) { finish(); return }
         rom = File(path)
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
-        engine = if (sys == Sys.SWITCH) SwitchEngine(this, ::onNativeEvent) else CoreEngine
+        engine = if (sys == Sys.SWITCH) SwitchEngine(this, ::screenShape, ::onNativeEvent) else CoreEngine
         val p = Store.prefs(this)
         swap = p.getBoolean("swap_${sys.id}", false)
         input = InputMapper(engine, Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
@@ -81,13 +82,15 @@ class GameActivity : Activity() {
     private val speedLog = object : Runnable {
         override fun run() {
             if (closing || isDestroyed) return
-            if (resumed && !menuOpen && Logs.active) Logs.add("Speed: ${"%.1f".format(engine.fps())} fps")
+            if (resumed && !menuOpen && Logs.active) Logs.add("Speed: ${"%.1f".format(engine.fps())} fps, ${runCatching { Boost.heat(this@GameActivity) }.getOrNull()}")
             ui.postDelayed(this, 10_000)
         }
     }
 
     /** Off the main thread: unzipping and driver installation can take a moment. */
     private fun boot() {
+        if (sys == Sys.SWITCH && SwitchSettings.on(this, SwitchSettings.SUSTAINED) && getSystemService(PowerManager::class.java).isSustainedPerformanceModeSupported)
+            ui.post { window.setSustainedPerformanceMode(true) }
         Store.prepareFolders()
         if (sys == Sys.PS2) Store.installPs2Resources(this)
         val game = Store.unpack(this, rom, sys)
@@ -115,7 +118,7 @@ class GameActivity : Activity() {
         val driver = if (driverName.isEmpty()) "system" else Driver.name(this, Driver.selected(this, sys))
         Logs.start(this, "${sys.label}: ${rom.name}\nGraphics driver: $driver\nCore options: $options\nLeft stick as D-pad: ${Controls.stickAsDpad(this, sys, rom.name)}")
         ui.postDelayed(speedLog, 10_000)
-        (engine as? SwitchEngine)?.let { it.play(game, Store.cleanTitle(name), driverDir, driverName, options); return }
+        (engine as? SwitchEngine)?.let { it.play(game, Store.cleanTitle(name), driverDir, driverName); return }
         val libs = applicationInfo.nativeLibraryDir
         Native.start(this, sys.ordinal, arrayOf(
             "$libs/libcore_${sys.core}.so", game.path, Store.system.path, Store.saves(sys).path, sram.path,
@@ -129,6 +132,12 @@ class GameActivity : Activity() {
         override fun surfaceCreated(h: SurfaceHolder) {}
         override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) = engine.setSurface(index, h.surface)
         override fun surfaceDestroyed(h: SurfaceHolder) = engine.setSurface(index, null)
+    }
+
+    /** Width divided by height of the screen the game is on. */
+    private fun screenShape(): Float {
+        val v = (if (swap) bottom?.picture else null) ?: view
+        return if (v.width > 0 && v.height > 0) v.width.toFloat() / v.height else 16f / 9
     }
 
     // ------------------------------------------------------------ second screen
@@ -158,6 +167,7 @@ class GameActivity : Activity() {
     private inner class BottomScreen(display: Display) : Presentation(this, display) {
         private lateinit var surface: SurfaceView
         private lateinit var panel: NowPlaying
+        val picture get() = if (::surface.isInitialized) surface else null
 
         override fun onCreate(state: Bundle?) {
             super.onCreate(state)
@@ -214,7 +224,7 @@ class GameActivity : Activity() {
         applyDisplay()
         for ((k, v) in Picture.options(this, sys)) engine.setOption(k, v)
         wideCode?.let { Native.setCheat(it, on) }
-        if (sys == Sys.PS2 || (sys == Sys.NDS && wideCode != null && !on)) toast("Restart the game to finish the change")
+        if (sys == Sys.PS2 || (sys == Sys.NDS && wideCode != null && !on) || (engine as? SwitchEngine)?.canWiden == true) toast("Restart the game to finish the change")
     }
 
     private fun toggleMatch() {
@@ -246,7 +256,7 @@ class GameActivity : Activity() {
         val items = mutableListOf(
             MenuItem("Resume", null, "play") {},
         )
-        // Switch games save by themselves, and their picture is 16:9 already.
+        // Switch games save by themselves.
         if (engine.libretro) items += listOf(
             MenuItem("Save state", "Slot $slot", "save", ::saveState),
             MenuItem("Load state", "Slot $slot", "load", ::loadState),
@@ -255,7 +265,10 @@ class GameActivity : Activity() {
         items += MenuItem("Fast forward", if (fast) "On" else "Off", "fast", ::toggleFast)
         val open = selected
         if (bottom != null) items += MenuItem("Swap screens", null, "swap", ::toggleSwap)
-        if (engine.libretro) pictureItems(items)
+        if (engine.libretro) pictureItems(items) else {
+            val at = items.size
+            items += wideItem { toggleWide(); reopen(at) }
+        }
         items += MenuItem("Controls", null, "remap", ::showControls)
         items += MenuItem("${sys.label} settings", null, "gear") { showOptions() }
         items += MenuItem("Restart game", null, "restart") { engine.reset() }
@@ -272,14 +285,23 @@ class GameActivity : Activity() {
             Store.prefs(this).edit().putInt("filter", (filter + 1) % 3).commit(); applyDisplay(); reopen(at)
         }
         val wide = Picture.wide(this)
-        // Says whether the game really shows more or is only stretched. PS2 patches are found inside the core.
-        val kind = when { !wide -> "Off"; sys == Sys.PS2 -> "On"; wideCode != null -> "On, wider view"; else -> "On, stretched" }
-        items += MenuItem("Widescreen (16:9)", kind, "wide") { toggleWide(); reopen(at + 1) }
+        items += wideItem { toggleWide(); reopen(at + 1) }
         items += MenuItem("Match screen resolution", if (Picture.match(this)) "On" else "Off", "scale") { toggleMatch(); reopen(at + 2) }
         // Whole-number scaling needs borders, so it is only offered without widescreen.
         if (!wide && (sys == Sys.NDS || sys == Sys.GBA)) items += MenuItem("Whole-number scaling", if (integer) "On" else "Off", "scale") {
             Store.prefs(this).edit().putBoolean("integer", !integer).commit(); applyDisplay(); reopen(at + 3)
         }
+    }
+
+    /** Says whether the game really shows more or is only stretched. PS2 patches are found inside the core. */
+    private fun wideItem(action: () -> Unit): MenuItem {
+        val kind = when {
+            !Picture.wide(this) -> "Off"
+            sys == Sys.PS2 || (sys == Sys.SWITCH && screenShape() <= SwitchEngine.WIDE) -> "On"
+            wideCode != null || (engine as? SwitchEngine)?.wideView == true -> "On, wider view"
+            else -> "On, stretched"
+        }
+        return MenuItem("Widescreen", kind, "wide", action)
     }
 
     private fun reopen(at: Int) { ui.post { showMenu(at) } }
@@ -306,6 +328,14 @@ class GameActivity : Activity() {
     } }
 
     private fun showOptions(selected: Int = 0) {
+        if (sys == Sys.SWITCH) {
+            var told = false
+            SwitchSettings.Menu(this, { title, items, note, at -> ui.post { dialog(title, items, at, note) } }, null) { o, v ->
+                engine.setOption(o.key, v)
+                if (o.restart && !told) { told = true; toast("Restart the game to apply this") }
+            }.top()
+            return
+        }
         val all = JSONArray(engine.options())
         val rows = (0 until all.length()).map { all.getJSONObject(it) }
         ui.post { dialog("${sys.label} settings", rows.mapIndexed { i, o ->
@@ -317,6 +347,7 @@ class GameActivity : Activity() {
                     MenuItem(c.getString(1), null, if (k == current) "check" else null) {
                         val value = c.getString(0)
                         engine.setOption(o.getString("key"), value)
+                        Logs.add("Setting ${o.getString("key")} = $value")
                         Store.prefs(this).edit().putString("opt_${sys.id}/${o.getString("key")}", value).commit()
                         if (o.getString("label").contains("restart", true)) toast("Applies the next time you start the game")
                         showOptions(i)
@@ -326,10 +357,10 @@ class GameActivity : Activity() {
         }, selected) }
     }
 
-    private fun dialog(title: String, items: List<MenuItem>, selected: Int = 0) {
+    private fun dialog(title: String, items: List<MenuItem>, selected: Int = 0, note: String? = null) {
         menuOpen = true
         updatePause()
-        glassMenu(title, items, selected = selected) { menuOpen = false; ui.post { updatePause(); hideBars() } }
+        glassMenu(title, items, note, selected) { menuOpen = false; ui.post { updatePause(); hideBars() } }
     }
 
     private fun updatePause() {
@@ -398,7 +429,7 @@ class GameActivity : Activity() {
         else v.vibrate(VibrationEffect.createOneShot(1000, if (v.hasAmplitudeControl()) amp.coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE))
     }
 
-    private fun toast(s: String) { if (s.isNotBlank()) Toast.makeText(this, s, Toast.LENGTH_SHORT).show() }
+    private fun toast(s: String) { if (s.isNotBlank()) Toast.makeText(this, s, if (s.length > 60) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show() }
 
     // ------------------------------------------------------------ lifecycle
 

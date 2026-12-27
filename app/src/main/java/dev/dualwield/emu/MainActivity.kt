@@ -29,6 +29,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -417,7 +418,7 @@ class MainActivity : Activity() {
             MenuItem("PS2 BIOS", null, "chip", ::biosMenu),
             MenuItem("Graphics driver", driver, "driver") { chooseDriver(null) },
             MenuItem("N64 graphics driver", driverLabel(Sys.N64), "driver") { chooseDriver(Sys.N64) },
-            MenuItem("Widescreen (16:9)", if (Picture.wide(this)) "On" else "Off", "wide") { Picture.setWide(this, !Picture.wide(this)); settings(4) },
+            MenuItem("Widescreen", if (Picture.wide(this)) "On" else "Off", "wide") { Picture.setWide(this, !Picture.wide(this)); settings(4) },
             MenuItem("Match screen resolution", if (Picture.match(this)) "On" else "Off", "scale") { Picture.setMatch(this, !Picture.match(this)); settings(5) },
             MenuItem("Interface sounds", if (Feedback.sounds(this)) "On" else "Off", "sound") { Feedback.setSounds(this, !Feedback.sounds(this)); settings(6) },
             MenuItem("Interface haptics", Feedback.hapticsState(this), "haptics") { Feedback.setHaptics(this, !Feedback.haptics(this)); Feedback.give(Feedback.Kind.TAP); settings(7) },
@@ -425,6 +426,8 @@ class MainActivity : Activity() {
             MenuItem("Add a game folder", null, "folder", ::pickFolder),
             MenuItem("Test log", if (Logs.on(this)) "On" else "Off", "info") { logMenu { settings(10) } },
             MenuItem("Switch keys and firmware", if (Switch.hasKeys()) null else "Not set up", "chip", ::switchMenu),
+            MenuItem("Switch settings", null, "gear", ::switchSettings),
+            MenuItem("Switch mods", null, "folder") { modMenu() },
             MenuItem("Licenses", null, "info") {
                 message("Licenses", "DualWield is free software under the GNU AGPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
                     "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3), Eden (GPLv3).\n" +
@@ -454,6 +457,47 @@ class MainActivity : Activity() {
             MenuItem("Keys", if (Switch.hasKeys()) "Added" else "Missing", "chip") { pickFile(REQ_SWITCH) },
             MenuItem("Firmware", if (files > 0) "Added" else "Only some games need it", "chip") { pickFile(REQ_SWITCH) },
         ), "Use the ones dumped from your own console: prod.keys, or a .zip with keys or firmware.")
+    }
+
+    private fun switchSettings() = SwitchSettings.Menu(this, { title, items, note, at -> glassMenu(title, items, note, at) }, { settings(12) }) { _, _ -> }.top()
+
+    /** Off the main thread: mods with many files take a moment. */
+    private fun modMenu(selected: Int = 0) {
+        if (!Store.hasAccess(this)) { requestAccess(); return }
+        thread {
+            val names = SwitchMods.games()
+            val all = SwitchMods.list()
+            runOnUiThread { if (!isFinishing) glassMenu("Switch mods", all.mapIndexed { i, m ->
+                MenuItem("${m.name}\n${names[m.id] ?: m.id}", if (m.enabled) "On" else "Off", if (m.enabled) "check" else null) { modItem(m, i) }
+            } + MenuItem("Add a mod", ".zip, .pchtxt or .ips", "folder") { pickFile(REQ_MOD) },
+                "Wide view, frame rate and other mods. A mod must fit the game's version. Changes apply the next time the game starts.", selected) }
+        }
+    }
+
+    private fun modItem(m: SwitchMods.Mod, at: Int) = glassMenu(m.name, listOf(
+        MenuItem(if (m.enabled) "Turn off" else "Turn on", null, "check") { modWork(at) { SwitchMods.toggle(m) } },
+        MenuItem("Delete", null, "quit") { glassMessage("Delete this mod?", m.name, "Delete", "Cancel", onCancel = { modMenu(at) }) { modWork(0) { SwitchMods.remove(m) } } },
+        MenuItem("Back", null, null) { modMenu(at) },
+    ))
+
+    private fun modWork(at: Int, work: () -> Unit) = thread {
+        val e = runCatching(work).exceptionOrNull()
+        runOnUiThread { if (e != null) message("That did not work", e.message ?: "Unknown error") else modMenu(at) }
+    }
+
+    /** The file does not name its game, so the user picks one that was started before. */
+    private fun chooseModGame(file: File) {
+        val games = SwitchMods.games().toList().sortedBy { it.second }
+        if (games.isEmpty()) { message("Which game?", "The file does not say which game it is for. Start the game once, then add the mod again."); return }
+        if (!isFinishing) glassMenu("Which game is it for?", games.map { (id, name) -> MenuItem(name, null, null) { installMod(file, id) } })
+    }
+
+    private fun installMod(file: File, id: String) {
+        thread {
+            val done = runCatching { SwitchMods.install(file, id) }
+            file.delete()
+            runOnUiThread { done.onSuccess { Toast.makeText(this, it, Toast.LENGTH_LONG).show(); modMenu() }.onFailure { message("That did not work", it.message ?: "Unknown error") } }
+        }
     }
 
     /** The archive holds several: let the user pick instead of copying them all. */
@@ -552,6 +596,13 @@ class MainActivity : Activity() {
                             runOnUiThread { message("Switch", done) }
                         } finally { dir.deleteRecursively() }
                     }
+                    REQ_MOD -> {
+                        val dir = File(cacheDir, "mod").apply { deleteRecursively(); mkdirs() }
+                        val file = File(dir, File(Store.displayName(this, uri) ?: "mod.zip").name)
+                        contentResolver.openInputStream(uri)!!.use { i -> file.outputStream().use { i.copyTo(it) } }
+                        val id = SwitchMods.findId(file)
+                        runOnUiThread { if (id != null) installMod(file, id) else chooseModGame(file) }
+                    }
                     REQ_DRIVER -> {
                         contentResolver.openInputStream(uri)!!.use { Driver.install(this, Driver.CUSTOM, it) }
                         Driver.select(this, Driver.CUSTOM, driverFor)
@@ -562,5 +613,5 @@ class MainActivity : Activity() {
         }
     }
 
-    private companion object { const val REQ_FOLDER = 10; const val REQ_BIOS = 11; const val REQ_DRIVER = 12; const val REQ_SWITCH = 13 }
+    private companion object { const val REQ_FOLDER = 10; const val REQ_BIOS = 11; const val REQ_DRIVER = 12; const val REQ_SWITCH = 13; const val REQ_MOD = 14 }
 }

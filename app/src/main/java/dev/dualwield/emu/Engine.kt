@@ -2,15 +2,15 @@ package dev.dualwield.emu
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.os.Build
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Surface
 import android.widget.EditText
-import org.json.JSONArray
-import org.json.JSONObject
 import org.yuzu.yuzu_emu.NativeLibrary
 import org.yuzu.yuzu_emu.features.input.NativeInput
 import org.yuzu.yuzu_emu.features.input.Rumble
+import org.yuzu.yuzu_emu.utils.GameMetadata
 import org.yuzu.yuzu_emu.utils.NativeConfig
 import java.io.File
 import java.util.concurrent.CompletableFuture
@@ -55,22 +55,13 @@ object CoreEngine : Engine {
 }
 
 /** Runs Switch games with Eden's engine. It draws to one window, so swapping screens hands it the other one. */
-class SwitchEngine(private val activity: Activity, private val event: (Int, String) -> Unit) : Engine, NativeLibrary.Host {
-    private class Option(val key: String, val label: String, val standard: String, val values: List<Pair<String, String>>) { var value = standard }
-
+class SwitchEngine(private val activity: Activity, private val screen: () -> Float, private val event: (Int, String) -> Unit) : Engine, NativeLibrary.Host {
     override val libretro = false
-    private val options = listOf(
-        Option("use_docked_mode", "Console mode", "0", listOf("0" to "Handheld (720p)", "1" to "Docked (1080p, slower)")),
-        Option("resolution_setup", "Resolution (restart)", "3", listOf("1" to "0.5x, fastest", "2" to "0.75x", "3" to "1x", "5" to "1.5x", "6" to "2x")),
-        Option("gpu_accuracy", "Graphics accuracy", "0", listOf("0" to "Low, fastest", "1" to "Medium", "2" to "High")),
-        Option("use_asynchronous_shaders", "Build shaders in the background", "false", listOf("false" to "Off", "true" to "On, fewer stutters")),
-        Option("cpu_backend", "Processor (restart)", "1", listOf("1" to "Native, fastest", "0" to "Translated, more compatible")),
-    )
-
     private val lock = ReentrantLock(); private val changed = lock.newCondition()
     private val surfaces = arrayOfNulls<Surface>(2)
     private var shown: Surface? = null
     private var swap = false
+    private var fill = false
     private var wantPause = false
     private var paused = false
     private var ready = false
@@ -81,12 +72,13 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
     private val axes = FloatArray(4)
 
     /** Blocks until the game ends. */
-    fun play(game: File, title: String, driverDir: String, driverName: String, saved: Map<String, String>) {
+    fun play(game: File, title: String, driverDir: String, driverName: String) {
         val libs = activity.applicationInfo.nativeLibraryDir + "/"
         NativeLibrary.host = this
         NativeLibrary.setAppDirectory(Switch.dir.path)
         NativeConfig.initializeGlobalConfig()
-        for (o in options) apply(o, saved[o.key] ?: o.standard)
+        File(Switch.dir, "play_time").mkdirs()
+        for (o in SwitchSettings.all) apply(o, SwitchSettings.value(activity, o))
         NativeConfig.setBoolean("airplane_mode", true)
         NativeLibrary.initializeSystem(false)
         var last = 0
@@ -98,7 +90,18 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
         // False also when only the newest firmware's keys are missing, and older games run without those.
         if (!NativeLibrary.reloadKeys()) Logs.add("The Switch keys do not cover the newest firmware")
         Logs.add("Switch engine ready, firmware ${if (NativeLibrary.isFirmwareAvailable()) NativeLibrary.firmwareVersion() else "not installed"}")
-        for (f in Switch.addOns(game, title)) { Logs.add("Update or DLC: ${f.name}"); NativeLibrary.addGameFolderFileToFilesystemProvider(f.path) }
+        if (SwitchSettings.on(activity, SwitchSettings.UPDATES)) for (f in Switch.addOns(game, title)) { Logs.add("Update or DLC: ${f.name}"); NativeLibrary.addGameFolderFileToFilesystemProvider(f.path) }
+        if (!GameMetadata.getIsValid(game.path)) {
+            failed = true
+            event(GameActivity.EV_FATAL, if (NativeLibrary.areKeysPresent()) "This file holds no game. It may be an update or DLC: keep it next to the game and start the game itself. If it is a game, its keys may be newer than your prod.keys."
+                else "Switch games need the prod.keys of your own console. Add it in DualWield > Settings.")
+            ended.countDown()
+            return
+        }
+        id = GameMetadata.getProgramId(game.path).toULongOrNull()?.takeIf { it != 0UL }?.let { "%016X".format(it.toLong()) } ?: ""
+        version = GameMetadata.getVersion(game.path, false)
+        Logs.add("Title $id, version $version")
+        if (id.isNotEmpty()) SwitchMods.remember(id, title)
         NativeLibrary.initializeGpuDriver(libs, driverDir, driverName, "")
         lock.withLock {
             while (!stopping && surface() == null) changed.await()
@@ -108,6 +111,8 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
         var program = 0
         while (!stopping) {
             next = -1
+            for (o in SwitchSettings.all) apply(o, SwitchSettings.value(activity, o))
+            prepareWide()
             NativeLibrary.run(game.path, program, true)
             lock.withLock { running = false; paused = false }
             // Some games consist of several programs, and "Restart game" also ends up here.
@@ -153,7 +158,38 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
     override fun setPaused(paused: Boolean) = lock.withLock { wantPause = paused; show() }
 
     override fun setDisplay(filter: Int, integerScale: Boolean, swap: Boolean, fill: Boolean, exact: Boolean) =
-        lock.withLock { this.swap = swap; show() }
+        lock.withLock {
+            this.swap = swap
+            if (this.fill != fill) { this.fill = fill; if (ready) reshape() }
+            show()
+        }
+
+    // ------------------------------------------------------------ widescreen
+
+    private var id = ""
+    private var version = ""
+    /** True while the running game draws the shape of this screen by itself. */
+    @Volatile var wideView = false; private set
+    val canWiden get() = SwitchMods.hasWide(id, version) && screen() > WIDE
+
+    private fun aspect() = SwitchSettings.value(activity, SwitchSettings.ASPECT).toInt()
+
+    /** The picture normally follows the Widescreen setting; a game without a wide view is stretched. */
+    private fun shape() { NativeConfig.setInt(SwitchSettings.ASPECT, aspect().let { if (it >= 0) it else if (fill) 4 else 0 }) }
+
+    /** Call with the lock held. The engine works out the shape when it is given a window. */
+    private fun reshape() { shape(); shown?.let(NativeLibrary::surfaceChanged) }
+
+    private fun prepareWide() {
+        shape()
+        if (id.isEmpty()) return
+        val wanted = (aspect() == 4 || aspect() < 0 && fill) && screen() > WIDE
+        wideView = wanted && SwitchMods.hasWide(id, version)
+        SwitchMods.setWide(id, screen().takeIf { wideView })
+        Logs.add("Screen shape %.3f, wide view %s".format(screen(), if (wideView) "on" else "off"))
+        if (wanted && !wideView && SwitchMods.hasWide(id))
+            event(GameActivity.EV_MESSAGE, "There is no wide view for version $version yet. Turn off Use game updates in Switch settings > Console to get it.")
+    }
 
     // ------------------------------------------------------------ input
 
@@ -173,18 +209,19 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
 
     // ------------------------------------------------------------ settings and speed
 
-    private fun apply(o: Option, value: String) {
-        if (o.values.none { it.first == value }) return
-        o.value = value
+    private fun apply(o: SwitchOption, value: String) {
+        if (o.key.startsWith("dw_") || o.key == SwitchSettings.ASPECT) return
         if (value == "true" || value == "false") NativeConfig.setBoolean(o.key, value == "true") else NativeConfig.setInt(o.key, value.toInt())
     }
 
-    override fun setOption(key: String, value: String) { options.firstOrNull { it.key == key }?.let { if (ready) apply(it, value) } }
+    /** Settings that need a restart are read again before the game starts. */
+    override fun setOption(key: String, value: String) {
+        val o = SwitchSettings.all.firstOrNull { it.key == key } ?: return
+        lock.withLock { if (ready && !o.restart) { if (key == SwitchSettings.ASPECT) reshape() else apply(o, value) } }
+    }
 
-    override fun options(): String = JSONArray(options.map { o ->
-        JSONObject().put("key", o.key).put("label", o.label).put("value", o.value)
-            .put("values", JSONArray(o.values.map { JSONArray(listOf(it.first, it.second)) }))
-    }).toString()
+    /** The Switch has its own menu, [SwitchSettings.Menu]. */
+    override fun options() = "[]"
 
     override fun setFastForward(on: Boolean) { if (ready) NativeConfig.setBoolean("use_speed_limit", !on) }
 
@@ -207,6 +244,7 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
 
     override fun stop(timeoutMs: Int): Boolean {
         stopping = true
+        if (Build.VERSION.SDK_INT >= 31) boost?.stop()
         lock.withLock { changed.signalAll(); if (!ready) return true }
         // A request that arrives while a game is still loading is forgotten, so ask until it has ended.
         thread { while (ended.count > 0) { NativeLibrary.stopEmulation(); Thread.sleep(200) } }
@@ -217,7 +255,11 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
     override fun started() {
         frames++
         // Pausing before the first picture would be undone by the engine's own start.
-        if (frames == 2) thread { lock.withLock { running = true; show() }; event(GameActivity.EV_RUNNING, "First picture") }
+        if (frames == 2) thread {
+            lock.withLock { running = true; show() }
+            event(GameActivity.EV_RUNNING, "First picture")
+            if (Build.VERSION.SDK_INT >= 31 && boost == null && SwitchSettings.on(activity, SwitchSettings.BOOST)) boost = Boost(activity, ::fps).also { it.start() }
+        }
     }
 
     override fun stopped(status: Int) { frames = 0 }
@@ -233,6 +275,7 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
         })
     }
 
+    private var boost: Boost? = null
     private var told = false
     override fun shaders(done: Int, total: Int) {
         if (total > 50 && !told) { told = true; event(GameActivity.EV_MESSAGE, "Preparing $total saved shaders") }
@@ -256,9 +299,11 @@ class SwitchEngine(private val activity: Activity, private val event: (Int, Stri
         return answer.get()
     }
 
-    private companion object {
+    companion object {
         /** RetroPad order: B Y Select Start Up Down Left Right A X L R L2 R2 L3 R3. */
-        val BUTTONS = intArrayOf(1, 3, 11, 10, 13, 15, 12, 14, 0, 2, 6, 7, 8, 9, 4, 5)
+        private val BUTTONS = intArrayOf(1, 3, 11, 10, 13, 15, 12, 14, 0, 2, 6, 7, 8, 9, 4, 5)
+        /** Screens up to about 16:9 need no wider view. */
+        const val WIDE = 1.79f
     }
 }
 
@@ -277,7 +322,20 @@ object Switch {
 
     /** Updates and DLC carry their own id in the usual file names; the ids of games end in 000. */
     fun isAddOn(f: File): Boolean = titleId(f.name)?.let { !it.endsWith("000") }
-        ?: f.name.contains(Regex("[\\[(](UPD|UPDATE|DLC)[\\])]", RegexOption.IGNORE_CASE))
+        ?: (f.name.contains(Regex("[\\[(](UPD|UPDATE|DLC)[\\])]", RegexOption.IGNORE_CASE)) || isVersion(f))
+
+    private val VERSION = Regex("(?<![A-Za-z0-9])v(\\d+(\\.\\d+)+)(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
+
+    /** "Game v1.2.0.nsp" is an update if the game itself lies next to it. */
+    private fun isVersion(f: File): Boolean {
+        if (f.extension.lowercase() != "nsp" || (VERSION.find(f.name)?.groupValues?.get(1) ?: return false) == "1.0.0") return false
+        val name = plain(f)
+        return f.parentFile?.listFiles().orEmpty().any { it != f && it.isFile && it.extension.lowercase() in setOf("nsp", "xci") && VERSION.find(it.name)?.groupValues?.get(1).let { v -> v == null || v == "1.0.0" } &&
+            titleId(it.name).let { t -> t == null || t.endsWith("000") } && plain(it) == name }
+    }
+
+    /** The title without version and punctuation. */
+    private fun plain(f: File) = Store.cleanTitle(VERSION.replace(f.nameWithoutExtension, "")).lowercase().filter(Char::isLetterOrDigit)
 
     /** Files next to the game, or one folder below, that are named as its update or DLC. */
     fun addOns(game: File, title: String): List<File> {
@@ -286,7 +344,7 @@ object Switch {
         fun base(x: String) = x.toLong(16) and 0x1fffL.inv()
         return game.parentFile?.walkTopDown()?.maxDepth(2).orEmpty().filter { f ->
             f != game && f.isFile && f.extension.lowercase() in setOf("nsp", "xci") && isAddOn(f) &&
-                (titleId(f.name)?.let { id != null && base(it) == base(id) } ?: (Store.cleanTitle(f.nameWithoutExtension) == title))
+                (titleId(f.name)?.let { id != null && base(it) == base(id) } ?: (Store.cleanTitle(f.nameWithoutExtension) == title || plain(f) == plain(game)))
         }.toList()
     }
 
