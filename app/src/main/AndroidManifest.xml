@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Cores open games by path, and saves live in /sdcard/DualWield so they survive an uninstall. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <application
+        android:label="DualWield"
+        android:icon="@drawable/ic_launcher"
+        android:appCategory="game"
+        android:isGame="true"
+        android:extractNativeLibs="true"
+        android:requestLegacyExternalStorage="true"
+        android:largeHeap="true"
+        android:allowBackup="false"
+        android:theme="@style/DualWield"
+        tools:ignore="DataExtractionRules">
+
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Entry point for iiSU and other frontends. It must not share a task with the game:
+             Android would then only refocus the running game instead of delivering the new one. -->
+        <activity android:name=".LaunchActivity" android:exported="true" android:theme="@style/DualWield.Launch"
+            android:excludeFromRecents="true" android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" />
+                <data android:scheme="file" android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-nintendo-ds-rom" />
+                <data android:mimeType="application/x-gba-rom" />
+                <data android:mimeType="application/x-n64-rom" />
+            </intent-filter>
+        </activity>
+
+        <activity android:name=".GameActivity" android:exported="false" android:process=":game"
+            android:launchMode="singleTask" android:taskAffinity="dev.dualwield.emu.game"
+            android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
+            android:theme="@style/DualWield.Game"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|touchscreen|colorMode" />
+    </application>
+</manifest>
