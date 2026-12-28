@@ -34,7 +34,14 @@ import kotlin.math.min
 /** One section of the [PauseGuide]. [build] runs again after every change. */
 class GuideTab(val name: String, val icon: String, val build: GuideBuilder.() -> Unit)
 
+/** One target of a [GuideLine]. With [turn], left (-1) and right (1) change a value instead of moving on. */
+class GuideCell(val view: View, val key: String, val turn: ((Int) -> Unit)? = null, val act: () -> Unit)
+/** A line of a page with a look of its own. [view] contains the views of all [cells], or is the one of the only cell. */
+class GuideLine(val view: View, val cells: List<GuideCell>)
+
 interface GuideBuilder {
+    /** The context is the one of the screen that the guide is on. */
+    fun line(make: (Context) -> GuideLine)
     fun heading(text: String)
     fun note(text: String)
     fun row(item: MenuItem)
@@ -51,7 +58,7 @@ interface GuideBuilder {
  */
 @SuppressLint("ViewConstructor")
 class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, private val tabs: List<GuideTab>, start: Int, private val close: () -> Unit) : FrameLayout(c), GuideBuilder {
-    private class Cell(val view: View, val act: () -> Unit)
+    private class Cell(val view: View, val act: () -> Unit, val turn: ((Int) -> Unit)? = null)
 
     private val d = resources.displayMetrics.density
     var tab = start.coerceIn(0, tabs.size - 1)
@@ -266,6 +273,13 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
         mark()
     }
 
+    override fun line(make: (Context) -> GuideLine) {
+        half = null
+        val l = make(context)
+        rows += l.cells.map { x -> Cell(x.view, cell(x.view, x.act).act, x.turn) }
+        list.addView(l.view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(6) })
+    }
+
     override fun heading(text: String) {
         half = null
         list.addView(context.label(text, 13f, 650, INK_MUTED).apply { setPadding(context.dp(8), context.dp(12), 0, context.dp(8)); isAccessibilityHeading = true })
@@ -424,6 +438,7 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
 
     private fun move(dy: Int, dx: Int) {
         if (!ring) { ring = true; mark(); return }
+        if (dx != 0) rows.getOrNull(row)?.getOrNull(col)?.turn?.let { it(dx); return }
         val to = row + dy
         val line = rows.getOrNull(to) ?: return
         if (dx != 0) { if (col + dx !in line.indices) return; col += dx }
