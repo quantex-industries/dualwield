@@ -289,7 +289,7 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
         val down = e.action == KeyEvent.ACTION_DOWN
         when (code) {
             // Otherwise Android goes to its home screen.
-            KeyEvent.KEYCODE_BUTTON_MODE -> { if (!down && !e.isCanceled) cancel(); return true }
+            KeyEvent.KEYCODE_BUTTON_MODE -> return HoldButton.key(host, e) { cancel() }
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
             KeyEvent.KEYCODE_BUTTON_B -> {
                 // Act on release, and only for a press that began here: the game must not see half of it.

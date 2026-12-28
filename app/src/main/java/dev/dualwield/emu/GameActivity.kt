@@ -80,11 +80,13 @@ class GameActivity : Activity() {
         rom = File(path)
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
         Switch.second = sys == Sys.SWITCH2
+        Capture.attach(this, Store.Game(rom, sys).title)
         engine = if (sys.isSwitch) SwitchEngine(this, ::screenShape, ::onNativeEvent) else CoreEngine
         val p = Store.prefs(this)
         swap = p.getBoolean("swap_${sys.id}", false)
         input = InputMapper(engine, Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
 
+        menuKeys = HoldButton.keys(Controls.load(this))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = SurfaceView(this).apply {
             holder.setFormat(PixelFormat.RGBX_8888)
@@ -294,6 +296,7 @@ class GameActivity : Activity() {
         Frost.take(view) { f, still -> if (guide === g) g.behind(f, if (below == null && sys != Sys.NDS) still else null) }
     }
     private var recentTab = 0
+    private var menuKeys = emptySet<Int>()
 
     private fun closeGuide(now: Boolean = false) {
         val g = guide ?: return
@@ -324,6 +327,7 @@ class GameActivity : Activity() {
             if (sys == Sys.NDS && bottom == null) dsRows(this)
             pictureRows(this)
         }
+        tabs += GuideTab("Share", "share") { sharePage(this@GameActivity, { bottom?.picture }) { closeGuide() } }
         tabs += GuideTab("Friends", "friends") { friendRows(this@GameActivity, "I'm playing ${Store.cleanTitle(rom.nameWithoutExtension)} (${sys.label}). Join me!") }
         tabs += GuideTab("Settings", "gear") {
             row(MenuItem("Controls", null, "remap") { showControls() })
@@ -378,6 +382,7 @@ class GameActivity : Activity() {
         updatePause()
         controlsMenu(game = sys to rom.name) {
             input = InputMapper(engine, Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
+            menuKeys = HoldButton.keys(Controls.load(this))
             controlsOpen = false
             updatePause()
             guide?.rebuild()
@@ -451,6 +456,9 @@ class GameActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        // Short press: the guide. Held for 3 seconds: a clip.
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE && KeyEvent.KEYCODE_BUTTON_MODE in menuKeys || guide == null && e.keyCode in menuKeys)
+            return HoldButton.key(this, e) { if (guide != null) closeGuide() else showMenu() }
         guide?.let { return it.key(e) || super.dispatchKeyEvent(e) }
         if (e.keyCode == KeyEvent.KEYCODE_BACK) {
             if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) showMenu()
