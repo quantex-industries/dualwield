@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -20,6 +21,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -34,13 +36,20 @@ import kotlin.math.min
 /** One section of the [PauseGuide]. [build] runs again after every change. */
 class GuideTab(val name: String, val icon: String, val build: GuideBuilder.() -> Unit)
 
+/** A picture of 16:9 in the guide. [badge]: a short text in its corner, such as the length of a clip. [name] is read out. */
+class GuideTile(val badge: String?, val name: String, val load: (ImageView) -> Unit, val act: () -> Unit)
+
 interface GuideBuilder {
     fun heading(text: String)
     fun note(text: String)
     fun row(item: MenuItem)
     fun slot(n: Int, s: Save?, load: () -> Unit, save: () -> Unit)
     fun layouts(now: DsLayout, pick: (DsLayout) -> Unit)
+    /** Pictures side by side. [large]: fewer in a line. */
+    fun tiles(items: List<GuideTile>, large: Boolean = false)
     fun rebuild()
+    /** Like [rebuild], for a page that now shows something else: begins at its top. */
+    fun restart()
 }
 
 /**
@@ -358,6 +367,51 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
                 gravity = Gravity.CENTER
                 cells.forEachIndexed { i, x -> addView(x.view, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = c.dp(6) }) }
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(6) })
+        }
+    }
+
+    override fun tiles(items: List<GuideTile>, large: Boolean) {
+        half = null
+        val c = context
+        val n = (if (below) 3 else 2) - if (large) 1 else 0
+        for (part in items.chunked(n)) {
+            val cells = part.map { t -> cell(Tile(c, t), t.act) }
+            rows += cells
+            list.addView(LinearLayout(c).apply {
+                for (i in 0 until n) addView(cells.getOrNull(i)?.view ?: View(c), LinearLayout.LayoutParams(0, if (i < cells.size) -2 else 1, 1f).apply { if (i > 0) marginStart = c.dp(6) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(6) })
+        }
+    }
+
+    override fun restart() {
+        row = 0; col = 0
+        scroll.scrollTo(0, 0)
+        rebuild()
+    }
+
+    private class Tile(c: Context, t: GuideTile) : FrameLayout(c) {
+        init {
+            val m = c.dp(5)
+            setPadding(m, m, m, m)
+            contentDescription = t.name
+            addView(ImageView(c).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(0x1FFFFFFF)
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, c.dp(11).toFloat())
+                }
+                t.load(this)
+            }, LayoutParams(-1, -1))
+            if (t.badge != null) addView(c.label(t.badge, 11f, 650).apply {
+                background = GradientDrawable().apply { cornerRadius = c.dp(7).toFloat(); setColor(0xB3000000.toInt()) }
+                setPadding(c.dp(7), c.dp(4), c.dp(7), c.dp(4))
+            }, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, c.dp(6), c.dp(6)) })
+        }
+
+        override fun onMeasure(w: Int, h: Int) {
+            val inside = MeasureSpec.getSize(w) - paddingLeft - paddingRight
+            super.onMeasure(w, MeasureSpec.makeMeasureSpec(inside * 9 / 16 + paddingTop + paddingBottom, MeasureSpec.EXACTLY))
         }
     }
 
