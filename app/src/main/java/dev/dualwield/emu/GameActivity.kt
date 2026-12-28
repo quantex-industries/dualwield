@@ -115,7 +115,8 @@ class GameActivity : Activity() {
         if (sys == Sys.N64 && driverName.isEmpty() && Driver.isAdreno()) options["mupen64plus-rdp-plugin"] = "angrylion|parallel"
         options += Picture.options(this, sys)
         for ((k, v) in p.all) if (k.startsWith("opt_${sys.id}/")) options[k.substringAfter('/')] = v.toString()
-        val driver = if (driverName.isEmpty()) "system" else Driver.name(this, Driver.selected(this, sys))
+        val driverId = Driver.selected(this, sys)
+        val driver = if (driverName.isEmpty()) "system" else "${Driver.name(this, driverId)} ${Driver.version(this, driverId)}".trim()
         Logs.start(this, "${sys.label}: ${rom.name}\nGraphics driver: $driver\nCore options: $options\nLeft stick as D-pad: ${Controls.stickAsDpad(this, sys, rom.name)}")
         ui.postDelayed(speedLog, 10_000)
         (engine as? SwitchEngine)?.let { it.play(game, Store.cleanTitle(name), driverDir, driverName); return }

@@ -166,12 +166,68 @@ object Driver {
     const val CUSTOM = "custom"
     private const val CRASHED = "driver_crashed"
 
+    /** An experimental driver that is downloaded from its own project when it is chosen. */
+    class Online(val build: String, val date: String, val note: String, val size: Int, val sha256: String) {
+        val id = "pvr_$build"
+        val name = "FreePVR, $date"
+        val url = "https://github.com/freesilicon/mesa/releases/download/freepvr-android-$build/freepvr-volcanic-android-arm64-$build.adpkg.zip"
+    }
+
+    /** Open source Mesa drivers for the PowerVR GPUs of the Pixel 10 and Pixel 11. */
+    val POWERVR = listOf(
+        Online("a6edcbfc", "27 December", "Newest", 10561660, "47b9b73f1fe71015f9a9ab2e04fbc7532ede9f6bc77081851ee7531eb42b0dca"),
+        Online("67c04f1b", "26 December", "Older", 10418004, "dce772c425dd79abe630eed863bae81797eecea1cc3163afe35583ae7e62fd56"),
+        Online("7a070749", "14 December", "Oldest", 8909804, "d2b91c9d3b93483c3993e6b44c72b7f9c0d8619ef3086a0acf59b24226394db8"),
+    )
+    const val POWERVR_SDK = 35
+
+    fun isInstalled(c: Context, id: String) = File(dir(c, id), "meta.json").isFile
+
+    /** Downloads a driver, checks that it is exactly the expected file, and installs it. */
+    fun download(c: Context, d: Online, progress: (Int) -> Unit) {
+        val file = File(c.cacheDir, "${d.id}.zip")
+        try {
+            val sum = java.security.MessageDigest.getInstance("SHA-256")
+            val net = java.net.URL(d.url).openConnection() as java.net.HttpURLConnection
+            try {
+                net.connectTimeout = 15_000
+                net.readTimeout = 30_000
+                net.setRequestProperty("User-Agent", "DualWield")
+                check(net.responseCode == 200) { "The driver's download page answered with error ${net.responseCode}." }
+                net.inputStream.use { input ->
+                    file.outputStream().use { out ->
+                        val buf = ByteArray(65536)
+                        var done = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            done += n
+                            check(done <= d.size) { "The download is not the expected driver, so it was not installed." }
+                            sum.update(buf, 0, n)
+                            out.write(buf, 0, n)
+                            progress((done * 100L / d.size).toInt())
+                        }
+                    }
+                }
+            } catch (e: java.io.IOException) {
+                error("The driver could not be downloaded. Check the internet connection and try again.")
+            } finally { net.disconnect() }
+            check(sum.digest().joinToString("") { "%02x".format(it) } == d.sha256) { "The download is not the expected driver, so it was not installed." }
+            file.inputStream().use { install(c, d.id, it) }
+        } finally { file.delete() }
+    }
+
     private fun key(s: Sys?) = if (s == Sys.N64) "driver_n64" else "driver"
 
     /** N64 has its own choice; every other system shares one. Turnip only drives Adreno, so other GPUs start with their own driver. */
     fun selected(c: Context, s: Sys? = null): String {
         val id = Store.prefs(c).getString(key(s), null) ?: if (s == Sys.N64) TURNIP_N64 else TURNIP
-        return if (id != CUSTOM && !isAdreno()) SYSTEM else id
+        val fits = when {
+            id == CUSTOM -> true
+            id.startsWith("pvr_") -> isInstalled(c, id)
+            else -> isAdreno()
+        }
+        return if (fits) id else SYSTEM
     }
 
     fun select(c: Context, id: String, s: Sys? = null) {
@@ -194,8 +250,12 @@ object Driver {
 
     fun name(c: Context, id: String): String? = when (id) {
         SYSTEM -> "System driver"
+        in POWERVR.map { it.id } -> POWERVR.first { it.id == id }.name
         else -> runCatching { JSONObject(File(dir(c, id), "meta.json").readText()).getString("name") }.getOrNull()
     }
+
+    fun version(c: Context, id: String): String =
+        runCatching { JSONObject(File(dir(c, id), "meta.json").readText()).optString("driverVersion") }.getOrNull().orEmpty()
 
     fun install(c: Context, id: String, input: InputStream) {
         val tmp = dir(c, "$id.tmp").apply { deleteRecursively(); mkdirs() }

@@ -543,11 +543,38 @@ class MainActivity : Activity() {
         } else items += item("System driver", Driver.SYSTEM, "Recommended")
         Driver.name(this, Driver.CUSTOM)?.let { items += item(it, Driver.CUSTOM) }
         val vr = Driver.isPowerVr()
-        items += MenuItem(if (vr) "Install a PowerVR driver" else "Install a driver package", if (vr) "Experimental, .zip" else ".zip", "folder") {
+        if (vr && Build.VERSION.SDK_INT >= Driver.POWERVR_SDK) for (d in Driver.POWERVR) {
+            items += if (Driver.isInstalled(this, d.id)) item(d.name, d.id, d.note)
+            else MenuItem(d.name, "${d.note}, ${d.size / 1_000_000} MB", "download") { downloadDriver(d, s) }
+        }
+        items += MenuItem("Install a driver package", ".zip", "folder") {
             driverFor = s; pickFile(REQ_DRIVER)
         }
         glassMenu(if (s == null) "Graphics driver" else "N64 graphics driver", items, Native.gpuName().ifEmpty { "Unknown GPU" } +
-            if (vr) ". FreePVR packages (.adpkg.zip) made for this GPU can be installed here. They need Android 15 or newer." else "")
+            if (!vr) "" else if (Build.VERSION.SDK_INT >= Driver.POWERVR_SDK) ". FreePVR is an experimental open source driver by FreeSilicon. Tap one to download and use it. If a game crashes with it, that system goes back to the system driver."
+            else ". The experimental FreePVR drivers need Android 15 or newer.")
+    }
+
+    private var downloading = false
+
+    private fun downloadDriver(d: Driver.Online, s: Sys?) {
+        if (downloading) return
+        downloading = true
+        val app = applicationContext
+        val toast = Toast.makeText(app, "Downloading ${d.name}", Toast.LENGTH_LONG).apply { show() }
+        thread {
+            var shown = 0
+            val error = runCatching {
+                Driver.download(app, d) { if (it >= shown + 25) { shown = it; runOnUiThread { toast.setText("Downloading ${d.name}: $it%"); toast.show() } } }
+                Driver.select(app, d.id, s)
+            }.exceptionOrNull()
+            runOnUiThread {
+                downloading = false
+                toast.cancel()
+                if (error != null) message("That did not work", error.message ?: "Unknown error")
+                else { refresh(); message(d.name, "The driver is installed and in use. Games use it from their next start.") }
+            }
+        }
     }
 
     private fun message(title: String, text: String) {

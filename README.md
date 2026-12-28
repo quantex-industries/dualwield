@@ -24,7 +24,7 @@ A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and ot
 - The left stick works as the D-pad in DS and GBA games, which have no stick, and in the Budokai Tenkaichi games, whose menus only read the D-pad. Change this for all games in Controls, or for one game in its own menu > Controls.
 - Test log: Settings > Test log > Share log makes one text file with buttons, sticks, screens, graphics driver and errors. It includes game names and stays on the device until you share it.
 - PS2 BIOS: add a `.bin`, `.zip` or `.7z` dumped from your own console in Settings.
-- Graphics driver: bundled Mesa Turnip for Adreno 6xx/7xx through libadrenotools, the system driver, or any AdrenoTools package. N64 has its own choice and its own bundled Turnip build, because ParaLLEl-RDP stays black on Adreno 740 with others. If a start crashes with a custom driver, that system uses the system driver next time.
+- Graphics driver: bundled Mesa Turnip for Adreno 6xx/7xx through libadrenotools, the system driver, or any AdrenoTools package. On PowerVR phones with Android 15 or newer, experimental [FreePVR](https://github.com/freesilicon/mesa) builds can be downloaded and installed with one tap; DualWield checks each file against a fixed SHA-256. N64 has its own choice and its own bundled Turnip build, because ParaLLEl-RDP stays black on Adreno 740 with others. If a start crashes with a custom driver, that system uses the system driver next time.
 - Files live in `/sdcard/DualWield`: `saves`, `states`, and `system/pcsx2/bios` for a PS2 BIOS dumped from your own console.
 
 ## Launching from a frontend
