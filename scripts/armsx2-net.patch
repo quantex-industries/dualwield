@@ -1,0 +1,12 @@
+--- a/pcsx2/DEV9/LocalLinkAdapter.cpp
++++ b/pcsx2/DEV9/LocalLinkAdapter.cpp
+@@ -226,7 +226,8 @@
+ {
+ 	sockaddr_in local{};
+ 	local.sin_family = AF_INET;
+-	local.sin_addr.s_addr = htonl(INADDR_ANY);
++	// 127.0.0.1 also for a host: a program on this device carries the packets, and nobody else may send any.
++	local.sin_addr.s_addr = htonl(EmuConfig.DEV9.LocalLinkAddress == "127.0.0.1" ? INADDR_LOOPBACK : INADDR_ANY);
+ 	local.sin_port = htons(m_host ? m_port : 0);
+ 	if (bind(m_socket, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0)
+ 	{

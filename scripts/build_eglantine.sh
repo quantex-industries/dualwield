@@ -9,6 +9,7 @@ OUT="$PWD/app/src/main/jniLibs/arm64-v8a"; WORK="${1:-$HOME/dualwield-eglantine}
 [ -d "$WORK/eglantine" ] || git clone "$REPO" "$WORK/eglantine"
 git -C "$WORK/eglantine" checkout -q "$COMMIT"
 patch -N -p1 -d "$WORK/eglantine" < scripts/eglantine.patch || true
+patch -N -p1 -d "$WORK/eglantine" < scripts/eglantine-net.patch || true
 cmake -S "$WORK/eglantine" -B "$WORK/out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DANDROID_ARM_NEON=true \

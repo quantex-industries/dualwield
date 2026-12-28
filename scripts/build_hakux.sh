@@ -9,6 +9,7 @@ OUT="$PWD/app/src/main/jniLibs/arm64-v8a"; PATCH="$PWD/scripts/hakux.patch"; WOR
 cd "$WORK"
 git -C hakux checkout -q "$COMMIT"
 patch -N -p1 -d hakux < "$PATCH" || true
+patch -N -p1 -d hakux < "${PATCH%.patch}-net.patch" || true
 python3 hakux/tools/native/linux-deps.py --dest deps
 cmake -S hakux/native -B out -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
