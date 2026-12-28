@@ -12,6 +12,11 @@
     <!-- Updates of DualWield itself, from its GitHub page. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Clips. Android wants the audio permission for the sound of the app itself; the microphone is never used. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -68,6 +73,12 @@
             android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
             android:theme="@style/DualWield.Game"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|touchscreen|colorMode" />
+
+        <!-- Clips: in a process of their own, so a recording can go on from the library into a game. -->
+        <activity android:name=".ClipActivity" android:exported="false" android:process=":clip" android:theme="@style/DualWield.Glass"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode" />
+        <service android:name=".ClipService" android:exported="false" android:process=":clip" android:foregroundServiceType="mediaProjection" />
 
         <!-- Android reports here how an update went. -->
         <receiver android:name=".InstallReceiver" android:exported="false" />

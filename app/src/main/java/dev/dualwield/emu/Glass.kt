@@ -289,7 +289,7 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
         val down = e.action == KeyEvent.ACTION_DOWN
         when (code) {
             // Otherwise Android goes to its home screen.
-            KeyEvent.KEYCODE_BUTTON_MODE -> { if (!down && !e.isCanceled) cancel(); return true }
+            KeyEvent.KEYCODE_BUTTON_MODE -> return HoldButton.key(host, e) { cancel() }
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
             KeyEvent.KEYCODE_BUTTON_B -> {
                 // Act on release, and only for a press that began here: the game must not see half of it.
@@ -518,6 +518,10 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
             "share" -> { line(12f, 14f, 12f, 3.5f); line(8f, 7.5f, 12f, 3.5f, 16f, 7.5f); line(8f, 10.5f, 5f, 10.5f, 5f, 20.5f, 19f, 20.5f, 19f, 10.5f, 16f, 10.5f) }
             "bin" -> { line(4.5f, 6.5f, 19.5f, 6.5f); line(9f, 6.5f, 9.5f, 3.5f, 14.5f, 3.5f, 15f, 6.5f); line(6.5f, 6.5f, 7.5f, 20.5f, 16.5f, 20.5f, 17.5f, 6.5f); line(12f, 10.5f, 12f, 16.5f) }
             "log" -> { box(5f, 3.5f, 19f, 20.5f, 2f); line(8.5f, 8f, 15.5f, 8f); line(8.5f, 12f, 15.5f, 12f); line(8.5f, 16f, 12.5f, 16f) }
+            "record" -> { ring(12f, 12f, 9f); dot(12f, 12f, 4.5f) }
+            "camera" -> {
+                line(3f, 7.5f, 7.5f, 7.5f, 9.3f, 4.5f, 14.7f, 4.5f, 16.5f, 7.5f, 21f, 7.5f, 21f, 19.5f, 3f, 19.5f); lines.close(); ring(12f, 13.2f, 3.6f)
+            }
             "remap" -> {
                 line(4f, 8f, 19f, 8f); line(16f, 5f, 19f, 8f, 16f, 11f)
                 line(20f, 16f, 5f, 16f); line(8f, 13f, 5f, 16f, 8f, 19f)
@@ -533,6 +537,6 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
         private val PINS = floatArrayOf(9.5f, 14.5f)
         val NAMES = setOf("person", "friends", "home", "play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
             "driver", "gamepad", "folder", "chip", "link", "info", "download", "check", "pad", "remap", "pause", "shuffle", "sound", "haptics",
-            "close", "back", "next", "disc", "handheld", "shelf", "report", "share", "bin", "log")
+            "close", "back", "next", "disc", "handheld", "shelf", "report", "share", "bin", "log", "record", "camera")
     }
 }

@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         Feedback.load(this)
+        Capture.attach(this)
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         else @Suppress("DEPRECATION") { window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION }
@@ -318,9 +319,9 @@ class MainActivity : Activity() {
 
     /** A light tick when the D-pad or stick moved to another part of the screen. The library ticks by itself. */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        // Short press: the guide. Held for 3 seconds: a clip.
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) return HoldButton.key(this, e) { if (guide != null) closeGuide() else openGuide() }
         guide?.let { return it.key(e) || super.dispatchKeyEvent(e) }
-        // Android goes to its home screen if nobody takes the Xbox button.
-        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) { if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) openGuide(); return true }
         panel?.let { if (it.key(e)) return true }
         if (e.action != KeyEvent.ACTION_DOWN || e.keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) return super.dispatchKeyEvent(e)
         val focus = currentFocus
@@ -436,7 +437,7 @@ class MainActivity : Activity() {
             row(MenuItem("Play", null, "play") { closeGuide(); play(g) })
             for (s in saves[g.file].orEmpty()) row(MenuItem("Continue", s.label, "save") { closeGuide(); play(s.game, s.slot) })
             if (shown.size > 1) row(MenuItem("Surprise me", null, "shuffle") { closeGuide(); shuffle() })
-        }, GuideTab("Account", "person") {
+        }, GuideTab("Share", "camera") { sharePage(this@MainActivity) { closeGuide() } }, GuideTab("Account", "person") {
             row(MenuItem("All settings", null, "gear") { closeGuide(); settings(controller = true) })
             row(MenuItem("Controls", null, "remap") { closeGuide(); controlsMenu() })
         })
