@@ -26,4 +26,11 @@ object Native {
     external fun setOption(key: String, value: String)
     external fun options(): String
     external fun gpuName(): String
+
+    /** Playing together, see [NetSession] and netplay.h. mode: 0 the core's own wireless, 1 input sync. Slot 0 hosts. Before [start]. */
+    external fun prepareNet(mode: Int, slot: Int, name: String)
+    /** Takes over the descriptor of the game channel. delay: input delay in frames, 0 = from the ping. After [start]. */
+    external fun setNetFd(fd: Int, mode: Int, slot: Int, delay: Int)
+    external fun stopNet()
+    external fun netCosmetic(option: String): Boolean
 }

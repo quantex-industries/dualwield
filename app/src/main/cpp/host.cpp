@@ -27,6 +27,7 @@
 
 #include "audio.h"
 #include "log.h"
+#include "netplay.h"
 #include "vk.h"
 
 // RetroArch extensions that are not in the public libretro.h (values from retroarch.h)
@@ -40,7 +41,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 enum System { NDS = 0, GBA = 1, N64 = 2, PS2 = 3, XBOX = 6 };  // the place in enum Sys
-enum Event { EV_MESSAGE = 0, EV_FATAL = 1, EV_RUNNING = 2, EV_CORE_EXIT = 3, EV_RUMBLE = 4 };
+enum Event { EV_MESSAGE = 0, EV_FATAL = 1, EV_RUNNING = 2, EV_CORE_EXIT = 3, EV_RUMBLE = 4, EV_NET = 5 };
 
 #define CORE_FNS(X) \
     X(retro_set_environment) X(retro_set_video_refresh) X(retro_set_audio_sample) \
@@ -125,6 +126,11 @@ std::vector<uint32_t> lastFrame;   // of a DS game, to show another layout while
 struct Inset { bool on = false; int big = 0; float x = 0, y = 0, w = 0, h = 0; } inset;   // relative to the big screen
 std::vector<uint8_t> romData, sramShadow;
 Clock::time_point lastPresent{};
+
+// Multiplayer. The session belongs to the game thread; what is known before the core starts comes from prepareNet.
+Netplay net;
+struct NetPlan { bool on = false, sync = false; int slot = 0; std::string name; } netPlan;
+std::atomic<bool> netRuns{false};    // for other threads
 uint64_t frameCount = 0, shownFrames = 0;
 unsigned lastW = 0, lastH = 0;
 
@@ -258,10 +264,12 @@ uint64_t perfFeatures() {
 void perfLog() {}
 void perfNoop(retro_perf_counter*) {}
 
+bool fast() { return fastForward && !netRuns; }
+
 bool setRumble(unsigned port, retro_rumble_effect effect, uint16_t strength) {
     static std::atomic<int> level[2];
     static std::atomic<int> sent{0};
-    if (port != 0) return false;
+    if (port != (net.drives() ? (unsigned)net.slot() : 0)) return false;
     level[effect == RETRO_RUMBLE_STRONG ? 0 : 1] = strength;
     int amp = std::max(level[0].load(), level[1].load() / 2) >> 8;
     if (sent.exchange(amp) != amp) emit(EV_RUMBLE, std::to_string(amp));
@@ -308,7 +316,14 @@ bool environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: return true;
         case RETRO_ENVIRONMENT_GET_LANGUAGE: *(unsigned*)data = RETRO_LANGUAGE_ENGLISH; return true;
         case RETRO_ENVIRONMENT_GET_JIT_CAPABLE: *(bool*)data = true; return true;
-        case RETRO_ENVIRONMENT_GET_FASTFORWARDING: *(bool*)data = fastForward; return true;
+        case RETRO_ENVIRONMENT_GET_FASTFORWARDING: *(bool*)data = fast(); return true;
+        case RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE: return netRuns;
+        case RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE:
+            net.setInterface((const retro_netpacket_callback*)data); return true;
+        case RETRO_ENVIRONMENT_GET_USERNAME:
+            // The DS core also makes the console's network address from it, which must differ between players.
+            if (!netPlan.on || netPlan.name.empty()) return false;
+            *(const char**)data = netPlan.name.c_str(); return true;
         case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: if (data) *(int*)data = 3; return true;
         case RETRO_ENVIRONMENT_GET_CLEAR_ALL_THREAD_WAITS_CB:
             // mupen64plus calls this pointer without checking it.
@@ -563,7 +578,7 @@ void redraw() {
 void videoRefresh(const void* data, unsigned w, unsigned h, size_t pitch) {
     if (!data || !w || !h) return;  // duplicate frame: the screens keep showing the last one
     auto now = Clock::now();
-    if (fastForward && now - lastPresent < std::chrono::milliseconds(15)) return;
+    if (fast() && now - lastPresent < std::chrono::milliseconds(15)) return;
     lastPresent = now;
     std::vector<Region> regions[2];
     if (vk.hasWindow(0) || vk.hasWindow(1)) buildLayout(regions, w, h);
@@ -612,7 +627,29 @@ void audioSample(int16_t l, int16_t r) { int16_t s[2] = {l, r}; audio.push(s, 1)
 size_t audioBatch(const int16_t* d, size_t n) { audio.push(d, n); return n; }
 void inputPoll() {}
 
+NetInput localInput() {
+    NetInput in;
+    in.buttons = (uint16_t)buttons.load();
+    for (int i = 0; i < 4; i++) in.axes[i] = (int8_t)(axes[i].load() / 258);
+    return in;
+}
+
+int16_t sessionInput(unsigned port, unsigned device, unsigned index, unsigned id) {
+    const NetInput in = net.input(port);
+    switch (device & RETRO_DEVICE_MASK) {
+        case RETRO_DEVICE_JOYPAD:
+            if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)in.buttons;
+            return id < 16 ? (in.buttons >> id) & 1 : 0;
+        case RETRO_DEVICE_ANALOG:
+            if (index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= 1) return (int16_t)(in.axes[index * 2 + id] * 258);
+            if (index == RETRO_DEVICE_INDEX_ANALOG_BUTTON && id < 16) return ((in.buttons >> id) & 1) ? 0x7fff : 0;
+            return 0;
+        default: return 0;
+    }
+}
+
 int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
+    if (net.drives()) return sessionInput(port, device, index, id);
     if (port != 0) return 0;
     switch (device & RETRO_DEVICE_MASK) {
         case RETRO_DEVICE_JOYPAD:
@@ -676,6 +713,7 @@ void loadSram() {
 }
 
 void saveSram() {
+    if (net.foreign() || (netPlan.on && netPlan.sync && netPlan.slot)) return;  // the host's game, not ours
     size_t size = core.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     auto* mem = (uint8_t*)core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
     if (!mem || !size) return;
@@ -683,6 +721,58 @@ void saveSram() {
     std::vector<uint8_t> snap(mem, mem + size);
     if (writeFile(cfg.sram, snap.data(), size)) sramShadow.swap(snap);
     else emit(EV_MESSAGE, "Could not write the save file. Check storage access and free space.");
+}
+
+// ---------------------------------------------------------------- multiplayer
+
+void attachNet(int fd, int mode, int slot, int delay) {
+    const bool sync = mode == (int)NetMode::Sync;
+    if (sync && cfg.system != GBA && cfg.system != N64) {
+        close(fd);
+        emit(EV_NET, "ended unsupported");
+        return;
+    }
+    retro_system_info info{};
+    core.retro_get_system_info(&info);
+    NetHost h;
+    h.stateSize = [] { return core.retro_serialize_size(); };
+    h.save = [](void* p, size_t n) { return core.retro_serialize(p, n); };
+    h.load = [](const void* p, size_t n) { return core.retro_unserialize(p, n); };
+    h.memory = [](unsigned id) { return core.retro_get_memory_data(id); };
+    h.memorySize = [](unsigned id) { return core.retro_get_memory_size(id); };
+    if (cfg.system == N64) h.plug = [](unsigned port, bool on) {
+        core.retro_set_controller_port_device(port, on ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_NONE);
+    };
+    h.event = [](const std::string& s) { LOGI("Session event: %s", s.c_str()); emit(EV_NET, s); };
+    h.interrupted = [] { std::lock_guard<std::mutex> l(cmdMutex); return quit || paused || !commands.empty(); };
+    h.dsWireless = cfg.system == NDS;
+    h.sharedPad = cfg.system == GBA;
+    h.fixedStateSize = cfg.system == N64;
+    if (cfg.system == GBA) h.buttonMask = 0x0dfd;  // the others are turbo and light sensor keys with a memory of their own
+    Sha256 id;
+    const uint8_t system = (uint8_t)cfg.system;
+    id.add(&system, 1);
+    if (sync) {
+        const NetHash file = netHashFile(cfg.core);
+        id.add(file.data(), file.size());
+        h.rom = netHashFile(cfg.rom);
+        std::map<std::string, std::string> all;
+        {
+            std::lock_guard<std::mutex> l(optMutex);
+            for (auto& o : options) if (!netCosmeticOption(o.key)) all[o.key] = o.value;
+        }
+        Sha256 o;
+        for (auto& [k, v] : all) { o.add(k.c_str(), k.size() + 1); o.add(v.c_str(), v.size() + 1); }
+        h.options = o.done();
+    } else {
+        const std::string name = info.library_name ? info.library_name : "";
+        const char* version = net.protocol() ? net.protocol() : info.library_version ? info.library_version : "";
+        id.add(name.data(), name.size());
+        id.add(version, strlen(version));
+    }
+    h.core = id.done();
+    net.attach(fd, (NetMode)mode, slot, delay, std::move(h));
+    netRuns = net.active();
 }
 
 // ---------------------------------------------------------------- game thread
@@ -739,9 +829,22 @@ void loop() {
     bool announced = false;
     double runMs = 0;
     int timed = 0;
+    bool pauseSaved = false;
     while (!quit) {
         drainCommands();
-        if (paused) {
+        if (net.active() || net.drives()) {
+            net.setPaused(paused);
+            const bool run = net.step(localInput(), 8);
+            netRuns = net.active();
+            if (!run) {
+                next = Clock::now();
+                if (net.held()) { audio.setPaused(true); fpsStart = next; fpsFrames = shownFrames; }
+                if (paused && !pauseSaved) { pauseSaved = true; saveSram(); }
+                continue;
+            }
+            pauseSaved = false;
+        }
+        if (paused && !net.active()) {
             audio.setPaused(true);
             saveSram();
             std::unique_lock<std::mutex> l(cmdMutex);
@@ -754,6 +857,7 @@ void loop() {
         vk.beginFrame();
         const auto runStart = Clock::now();
         core.retro_run();
+        net.afterFrame();
         runMs += std::chrono::duration<double, std::milli>(Clock::now() - runStart).count();
         frameCount++;
         if (++timed == 300) {  // about every 5 s: enough to diagnose a slow game from logcat
@@ -771,8 +875,8 @@ void loop() {
             fpsStart = now;
             fpsFrames = shownFrames;
         }
-        if (fastForward) { next = now; continue; }
-        next += std::chrono::nanoseconds((int64_t)(1e9 / coreFps.load()));
+        if (fast()) { next = now; continue; }
+        next += std::chrono::nanoseconds((int64_t)(1e9 / coreFps.load() * net.pace()));
         if (now - next > std::chrono::milliseconds(60)) next = now;  // too slow: do not try to catch up
         else std::this_thread::sleep_until(next);
     }
@@ -784,6 +888,7 @@ void* gameThread(void*) {
     if (boot()) {
         loop();
         saveSram();
+        net.detach();
         audio.close();
         core.retro_unload_game();  // PS2 memory cards are flushed here
     }
@@ -905,10 +1010,17 @@ JNI(void, setDsLayout)(JNIEnv*, jobject, jint layout, jint corner, jint size) {
 
 JNI(void, setFastForward)(JNIEnv*, jobject, jboolean on) { fastForward = on; }
 JNI(jfloat, fps)(JNIEnv*, jobject) { return measuredFps; }
-JNI(void, reset)(JNIEnv*, jobject) { post([] { core.retro_reset(); }); }
+JNI(void, reset)(JNIEnv*, jobject) {
+    post([] {
+        if (net.sync() && net.slot()) { emit(EV_MESSAGE, "Only the host can restart the game"); return; }
+        core.retro_reset();
+        net.resync("reset");
+    });
+}
 
 JNI(void, saveState)(JNIEnv* env, jobject, jstring path) {
     post([p = str(env, path)] {
+        if (net.drives() && net.slot()) { emit(EV_MESSAGE, "This is the host's game. Only the host can save it."); return; }
         size_t size = core.retro_serialize_size();
         std::vector<uint8_t> buf(size);
         bool ok = size && core.retro_serialize(buf.data(), size) && writeFile(p, buf.data(), size);
@@ -918,6 +1030,7 @@ JNI(void, saveState)(JNIEnv* env, jobject, jstring path) {
 
 JNI(void, loadState)(JNIEnv* env, jobject, jstring path) {
     post([p = str(env, path)] {
+        if (netPlan.on || net.active()) { emit(EV_MESSAGE, "Saved states can not be loaded while you play together"); return; }
         std::vector<uint8_t> buf;
         if (!readFile(p, buf) || buf.empty()) { emit(EV_MESSAGE, "No saved state in this slot"); return; }
         emit(EV_MESSAGE, core.retro_unserialize(buf.data(), buf.size()) ? "State loaded" : "The state could not be loaded");
@@ -926,13 +1039,14 @@ JNI(void, loadState)(JNIEnv* env, jobject, jstring path) {
 
 JNI(void, setOption)(JNIEnv* env, jobject, jstring key, jstring value) {
     std::string k = str(env, key), v = str(env, value);
+    if (netRuns && netPlan.sync && !netCosmeticOption(k)) return;  // must stay equal for all players
     std::lock_guard<std::mutex> l(optMutex);
     for (auto& o : options) if (o.key == k && hasValue(o, v)) { o.value = v; optionsDirty = true; }
 }
 
 // Codes run every frame. The N64 core puts the old values back when one is turned off; the DS core does not.
 JNI(void, setCheat)(JNIEnv* env, jobject, jstring code, jboolean on) {
-    post([c = str(env, code), on] { core.retro_cheat_set(0, on, c.c_str()); });
+    post([c = str(env, code), on] { if (!net.drives()) core.retro_cheat_set(0, on, c.c_str()); });
 }
 
 JNI(jstring, options)(JNIEnv* env, jobject) {
@@ -951,3 +1065,25 @@ JNI(jstring, options)(JNIEnv* env, jobject) {
 }
 
 JNI(jstring, gpuName)(JNIEnv* env, jobject) { return env->NewStringUTF(querySystemGpuName().c_str()); }
+
+// ---------------------------------------------------------------- multiplayer
+
+// Before start: how this game will be played together. mode: 0 the core's own wireless, 1 input sync. slot: 0 hosts.
+JNI(void, prepareNet)(JNIEnv* env, jobject, jint mode, jint slot, jstring name) {
+    if (gThreadStarted) return;
+    netPlan = {true, mode == (int)NetMode::Sync, slot, str(env, name)};
+}
+
+// Takes over the file descriptor of the game channel. delay: input delay in frames, 0 = from the ping.
+JNI(void, setNetFd)(JNIEnv*, jobject, jint fd, jint mode, jint slot, jint delay) {
+    if (fd < 0) return;
+    if (!gThreadStarted || finished || mode < 0 || mode > 1) { close(fd); return; }
+    post([=] { attachNet(fd, mode, slot, delay); });
+}
+
+JNI(void, stopNet)(JNIEnv*, jobject) {
+    post([] { net.detach(); netRuns = false; });
+}
+
+// Whether players may choose this setting freely while they play together.
+JNI(jboolean, netCosmetic)(JNIEnv* env, jobject, jstring key) { return netCosmeticOption(str(env, key)); }

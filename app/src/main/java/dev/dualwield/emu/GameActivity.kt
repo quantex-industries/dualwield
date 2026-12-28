@@ -53,6 +53,7 @@ class GameActivity : Activity() {
     @Volatile private var wideCode: String? = null
     private lateinit var input: InputMapper
     private var loading: Loading? = null
+    private var net: NetSession? = null
 
     /** From any thread. */
     fun loading(done: Int, total: Int) { ui.post { loading?.shaders(done, total) } }
@@ -79,6 +80,7 @@ class GameActivity : Activity() {
         if (path == null) { finish(); return }
         rom = File(path)
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
+        net = NetSession.of(intent.getStringExtra("net_session"), sys)
         Switch.second = sys == Sys.SWITCH2
         engine = if (sys.isSwitch) SwitchEngine(this, ::screenShape, ::onNativeEvent) else CoreEngine
         val p = Store.prefs(this)
@@ -120,7 +122,7 @@ class GameActivity : Activity() {
         if (sys == Sys.PS2) Store.installPs2Resources(this)
         val game = Store.unpack(this, rom, sys)
         val name = rom.nameWithoutExtension
-        val sram = File(Store.saves(sys), "$name.srm")
+        var sram = File(Store.saves(sys), "$name.srm")
         // First run: pick up an existing battery save stored next to the game.
         if (!sram.exists() && sys != Sys.PS2 && engine.libretro) listOf("sav", "srm").map { File(rom.parentFile, "$name.$it") }
             .firstOrNull { it.isFile }?.copyTo(sram)
@@ -140,6 +142,7 @@ class GameActivity : Activity() {
         if (sys == Sys.N64 && driverName.isEmpty() && Driver.isAdreno()) options["mupen64plus-rdp-plugin"] = "angrylion|parallel"
         options += Picture.options(this, sys)
         for ((k, v) in p.all) if (k.startsWith("opt_${sys.id}/")) options[k.substringAfter('/')] = v.toString()
+        net?.let { n -> val o = n.options(options.toMap()); options.clear(); options.putAll(o); sram = n.prepare(this, sram) }
         val driverId = Driver.selected(this, sys)
         val driver = if (driverName.isEmpty()) "system" else "${Driver.name(this, driverId)} ${Driver.version(this, driverId)}".trim()
         Logs.start(this, "${sys.label}: ${rom.name}\nGraphics driver: $driver\nCore options: $options\nLeft stick as D-pad: ${Controls.stickAsDpad(this, sys, rom.name)}")
@@ -147,9 +150,11 @@ class GameActivity : Activity() {
         (engine as? SwitchEngine)?.let { it.play(game, Store.cleanTitle(name), driverDir, driverName); return }
         val libs = applicationInfo.nativeLibraryDir
         Native.start(this, sys.ordinal, arrayOf(
-            "$libs/libcore_${sys.core}.so", game.path, Store.system.path, Store.saves(sys).path, sram.path,
+            "$libs/libcore_${net?.core ?: sys.core}.so", game.path, Store.system.path, (net?.takeIf { it.guest }?.folder(this) ?: Store.saves(sys)).path, sram.path,
             "$libs/", driverDir, driverName,
         ), options.flatMap { listOf(it.key, it.value) }.toTypedArray())
+        net?.connect(this) { onNativeEvent(EV_MESSAGE, it) }
+        if (net?.sync == true) return   // codes would make the games differ
         wideCode = Picture.wideCode(this, game, sys)
         if (Picture.wide(this)) wideCode?.let { Native.setCheat(it, true) }
     }
@@ -273,7 +278,7 @@ class GameActivity : Activity() {
         syncTop()
     }
 
-    private fun toggleFast() { fast = !fast; engine.setFastForward(fast); bottom?.refresh() }
+    private fun toggleFast() { if (net != null) { toast("Not while you play together"); return }; fast = !fast; engine.setFastForward(fast); bottom?.refresh() }
     private fun stateFile(n: Int = slot) = Saves.file(Store.Game(rom, sys), n)
     private fun saveState() {
         if (!engine.libretro) return
@@ -490,6 +495,7 @@ class GameActivity : Activity() {
                 // The library asked for a saved moment. Cores can take one only when the game really runs.
                 EV_RUNNING -> intent.getIntExtra("slot", 0).takeIf { it > 0 }?.let { intent.removeExtra("slot"); slot = it; loadState() }
                 EV_CORE_EXIT -> shutdown()
+                EV_NET -> net?.text(text)?.let(::toast)
                 EV_RUMBLE -> rumble(text.toIntOrNull() ?: 0)
                 EV_FATAL -> {
                     Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
@@ -571,5 +577,6 @@ class GameActivity : Activity() {
         const val EV_RUNNING = 2
         const val EV_CORE_EXIT = 3
         const val EV_RUMBLE = 4
+        const val EV_NET = 5
     }
 }
