@@ -82,8 +82,8 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
     private val heads = tabs.mapIndexed { i, t ->
         LinearLayout(c).apply {
             gravity = Gravity.CENTER
-            addView(ImageView(c), LinearLayout.LayoutParams(c.dp(22), c.dp(22)))
-            if (below) addView(c.label(t.name, 14f, 600), LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
+            (if (below) 19 else 22).let { addView(ImageView(c), LinearLayout.LayoutParams(c.dp(it), c.dp(it))) }
+            if (below) addView(c.label(t.name, 13f, 600), LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(6) })
             contentDescription = t.name
             setOnClickListener { if (i != tab) turn(i) }
             isFocusable = false
@@ -300,6 +300,8 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
         if (below && open != null) {
             open.addView(v, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = c.dp(8) })
             open.removeViewAt(1)
+            // Both as high as the higher one.
+            open.getChildAt(0).layoutParams.height = -1
             half = null
             rows[rows.size - 1] = rows.last() + cell
             return
@@ -308,7 +310,7 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
         if (!below) { list.addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(6) }); return }
         half = LinearLayout(c).apply {
             clipChildren = false
-            addView(v, LinearLayout.LayoutParams(0, -1, 1f))
+            addView(v, LinearLayout.LayoutParams(0, -2, 1f))
             addView(View(c), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = c.dp(8) })
         }.also { list.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(8) }) }
     }
@@ -347,7 +349,7 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
                     gravity = Gravity.CENTER
                     setPadding(c.dp(6), c.dp(10), c.dp(6), c.dp(9))
                     addView(Sketch(c, l, l == now), LinearLayout.LayoutParams(c.dp(70), c.dp(38)))
-                    addView(c.label(l.label, 12f, 600, if (l == now) ACCENT else INK).apply { setPadding(0, c.dp(7), 0, 0) })
+                    addView(c.label(l.label, 12f, 600, if (l == now) ACCENT else INK).apply { setPadding(0, c.dp(7), 0, 0) }, LinearLayout.LayoutParams(-2, -2))
                     contentDescription = if (l == now) "${l.label}, chosen" else l.label
                 }) { pick(l) }
             }

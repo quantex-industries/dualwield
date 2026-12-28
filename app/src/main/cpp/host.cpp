@@ -508,7 +508,7 @@ const uint32_t* blend(const uint32_t* px, unsigned w, unsigned h, int k, unsigne
         maskW = iw; maskH = ih;
         mask.resize((size_t)iw * ih);
         // Measured in the height of the small screen, so the fade is as wide on the sides as above, also when stretched.
-        const float ax = 4.f / 3 / iw, ay = 1.f / ih, soft = 0.17f, round = 0.22f;
+        const float ax = 4.f / 3 / iw, ay = 1.f / ih, soft = 0.09f, round = 0.12f;
         for (int y = 0; y < ih; y++) for (int x = 0; x < iw; x++) {
             const float qx = std::fabs((x + 0.5f) * ax - 2.f / 3) - 2.f / 3 + round, qy = std::fabs((y + 0.5f) * ay - 0.5f) - 0.5f + round;
             const float d = std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - round;
