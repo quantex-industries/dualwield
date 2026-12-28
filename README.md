@@ -18,6 +18,8 @@ A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and ot
 - The library uses both screens: games on top, the selected one on the lower screen.
 - DS: top screen on the main display, touch screen on the lower one.
 - One-screen games: the lower screen shows portrait art, logo, details, save slots and a star rating. These come from files already on the device; nothing is downloaded. Artwork is read from iiSU's media folder and ES-DE's `downloaded_media`; texts and ratings from ES-DE's `gamelist.xml`, also when it sits in the ROM folder. iiSU keeps the texts it scrapes itself in private storage, which other apps cannot read. Your own covers go in `/sdcard/DualWield/covers/<system>/<file name>.png`.
+- Updates: Settings > Update DualWield gets new versions from the releases here and installs them. It also looks for one when the app opens, every six hours at most; that can be switched off.
+- Reports: Settings > Report a problem opens a new issue here with the log of the last game filled in. Names of games, files and controllers are taken out first, and nothing is sent before you press Send.
 - Controls: one remappable layout for every system, with shortcuts for the menu, save states and fast forward. "Test buttons and sticks" shows what the controller sends. 
 - Widescreen (on by default): fills the screen in every system. PS2 games with a patch, and the N64 and DS games listed in `app/src/main/assets/widescreen.tsv`, also show a wider view. Everything else is stretched.
 - Match screen resolution (on by default): N64 and PS2 draw at about the screen's own resolution. Turn it off if a game runs slowly. DS and GBA always draw at the console's resolution.

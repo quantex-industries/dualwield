@@ -62,8 +62,8 @@ object SwitchSettings {
             toggle("disable_buffer_reorder", "Keep buffer order", false, true, null),
         ),
         "Graphics driver" to listOf(
-            choice("dyna_state", "Dynamic state", 0, true, "Higher levels build fewer shaders, if the driver handles them well.", 0 to "Off", 1 to "Level 1", 2 to "Level 2", 3 to "Level 3"),
-            toggle("vertex_input_dynamic_state", "Dynamic vertex input", false, true, "Can reduce stutter. Depends on the driver."),
+            choice("dyna_state", "Dynamic state", 0, true, "Higher levels build fewer shaders, if the driver handles them well. Saved shaders only fit the level they were made with, so a change means that all are built again.", 0 to "Off", 1 to "Level 1", 2 to "Level 2", 3 to "Level 3"),
+            toggle("vertex_input_dynamic_state", "Dynamic vertex input", false, true, "Can reduce stutter. Depends on the driver. Saved shaders do not fit after a change, so all are built again."),
             choice("accelerate_astc", "Compressed textures", 1, true, "Where ASTC textures are unpacked.", 1 to "Graphics chip", 0 to "Processor, slow", 2 to "Processor, in the background"),
             choice("nvdec_emulation", "Videos", 2, true, null, 2 to "Graphics chip", 1 to "Processor", 0 to "Off"),
             choice("vram_usage_mode", "Graphics memory", 0, true, null, 0 to "Careful", 1 to "Use more"),

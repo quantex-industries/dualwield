@@ -159,6 +159,12 @@ class MainActivity : Activity() {
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         select(tab)
         grid.requestFocus()
+        Update.finished(this)?.let { Toast.makeText(this, "DualWield is now version $it", Toast.LENGTH_LONG).show() }
+        if (Update.isDue(this)) thread {
+            // Quiet when there is no connection or nothing new.
+            val r = runCatching { Update.find(this) }.getOrNull() ?: return@thread
+            runOnUiThread { if (resumed && !isFinishing) offer(r, "Later") {} }
+        }
     }
 
     private fun safeArea(insets: WindowInsets): Rect =
@@ -428,6 +434,8 @@ class MainActivity : Activity() {
             MenuItem("Switch keys and firmware", if (Switch.hasKeys()) null else "Not set up", "chip", ::switchMenu),
             MenuItem("Switch settings", null, "gear", ::switchSettings),
             MenuItem("Switch mods", null, "folder") { modMenu() },
+            MenuItem("Update DualWield", Update.version(this), "download") { updateMenu() },
+            MenuItem("Report a problem", null, "link") { reportMenu { settings(15) } },
             MenuItem("Licenses", null, "info") {
                 message("Licenses", "DualWield is free software under the GNU AGPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
                     "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3), Eden (GPLv3).\n" +
@@ -577,6 +585,60 @@ class MainActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------ update
+
+    private fun updateMenu(selected: Int = 0) {
+        glassMenu("Update DualWield", listOf(
+            MenuItem("Check now", null, "download") { checkUpdate() },
+            MenuItem("Check automatically", if (Update.auto(this)) "On" else "Off", "check") { Update.setAuto(this, !Update.auto(this)); updateMenu(1) },
+            MenuItem("Back", null, null) { settings(14) },
+        ), "You have version ${Update.version(this)}. New versions come from DualWield's page on GitHub.", selected)
+    }
+
+    private fun checkUpdate() {
+        val toast = Toast.makeText(applicationContext, "Checking for an update", Toast.LENGTH_SHORT).apply { show() }
+        thread {
+            val r = runCatching { Update.find(this) }
+            runOnUiThread {
+                toast.cancel()
+                r.onSuccess { if (it == null) message("No update", "Version ${Update.version(this)} is the newest one.") else offer(it, "Cancel") { updateMenu() } }
+                    .onFailure { message("That did not work", it.message ?: "Unknown error") }
+            }
+        }
+    }
+
+    private fun offer(r: Update.Release, no: String, onNo: () -> Unit) {
+        if (isFinishing) return
+        glassMessage("DualWield ${r.version} is ready", "The download is ${r.size / 1_000_000} MB. Saves and settings stay. DualWield closes when the update is installed. Open it again after that." +
+            if (Update.mayInstall(this)) "" else "\n\nAndroid asks once whether DualWield may install apps. Allow it, then come back here.", "Update", no, onCancel = onNo) { startUpdate(r) }
+    }
+
+    private var waiting: Update.Release? = null
+    private var updating = false
+
+    private fun startUpdate(r: Update.Release) {
+        if (updating) return
+        if (!Update.mayInstall(this)) {
+            waiting = r
+            startActivityForResult(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")), REQ_SOURCE)
+            return
+        }
+        updating = true
+        val app = applicationContext
+        val toast = Toast.makeText(app, "Downloading DualWield ${r.version}", Toast.LENGTH_LONG).apply { show() }
+        Update.failed = { why -> runOnUiThread { message("The update was not installed", why) } }
+        thread {
+            var shown = 0
+            val error = runCatching {
+                val file = Update.download(app, r) { if (it >= shown + 10) { shown = it; runOnUiThread { toast.setText("Downloading DualWield ${r.version}: $it%"); toast.show() } } }
+                check(!Update.isGameOpen(app)) { "A game is still open. Quit it first, then update again. The download is kept." }
+                runOnUiThread { toast.setText("Installing DualWield ${r.version}"); toast.show() }
+                Update.install(app, file, r)
+            }.exceptionOrNull()
+            runOnUiThread { updating = false; if (error != null) { toast.cancel(); message("The update was not installed", error.message ?: "Unknown error") } }
+        }
+    }
+
     private fun message(title: String, text: String) {
         if (!isFinishing) glassMessage(title, text)
     }
@@ -594,6 +656,13 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(req: Int, result: Int, data: Intent?) {
+        if (req == REQ_SOURCE) {
+            val r = waiting ?: return
+            waiting = null
+            if (Update.mayInstall(this)) startUpdate(r)
+            else message("Not allowed yet", "Without that permission Android does not let DualWield install its update. You can allow it at the next try.")
+            return
+        }
         val uri = data?.data ?: return
         if (result != RESULT_OK) return
         thread {
@@ -640,5 +709,5 @@ class MainActivity : Activity() {
         }
     }
 
-    private companion object { const val REQ_FOLDER = 10; const val REQ_BIOS = 11; const val REQ_DRIVER = 12; const val REQ_SWITCH = 13; const val REQ_MOD = 14 }
+    private companion object { const val REQ_FOLDER = 10; const val REQ_BIOS = 11; const val REQ_DRIVER = 12; const val REQ_SWITCH = 13; const val REQ_MOD = 14; const val REQ_SOURCE = 15 }
 }

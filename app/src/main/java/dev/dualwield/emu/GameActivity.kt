@@ -52,7 +52,21 @@ class GameActivity : Activity() {
 
     /** From any thread. */
     fun loading(done: Int, total: Int) { ui.post { loading?.shaders(done, total) } }
-    fun preparing(stop: () -> Unit) { ui.post { loading?.prepare(stop) } }
+    /** After "Restart game" the window is gone already. Then it comes back for as long as the engine is [busy]. */
+    fun preparing(busy: () -> Boolean, stop: () -> Unit) { ui.post {
+        if (loading == null && !isFinishing) {
+            val late = Loading(this, Store.Game(rom, sys))
+            loading = late
+            preparingAgain = true
+            (view.parent as FrameLayout).addView(late)
+            late.postDelayed(object : Runnable { override fun run() {
+                if (busy()) late.postDelayed(this, 500)
+                else { preparingAgain = false; (late.parent as? FrameLayout)?.removeView(late); if (loading === late) loading = null }
+            } }, 500)
+        }
+        loading?.prepare(stop)
+    } }
+    private var preparingAgain = false
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -418,7 +432,7 @@ class GameActivity : Activity() {
         if (type != EV_RUMBLE) Logs.add("Event $type: $text")
         if (type == EV_RUNNING) Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
         ui.post {
-            if (type == EV_RUNNING || type == EV_FATAL) loading?.let { (it.parent as? FrameLayout)?.removeView(it); loading = null }
+            if ((type == EV_RUNNING && !preparingAgain) || type == EV_FATAL) loading?.let { (it.parent as? FrameLayout)?.removeView(it); loading = null }
             when (type) {
                 EV_MESSAGE -> { toast(text); bottom?.refresh() }
                 EV_CORE_EXIT -> shutdown()

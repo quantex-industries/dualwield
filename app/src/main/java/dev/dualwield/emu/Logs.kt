@@ -61,7 +61,7 @@ object Logs {
     }
 
     /** Device, screens, controllers and settings. No account, serial number or other identifier. */
-    private fun setup(c: Context) = buildString {
+    fun setup(c: Context) = buildString {
         val v = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull()
         appendLine("DualWield $v, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${time("yyyy-MM-dd HH:mm")}")
         appendLine("GPU: ${runCatching { Native.gpuName() }.getOrNull()}")
@@ -77,7 +77,7 @@ object Logs {
         for ((k, value) in Store.prefs(c).all.toSortedMap()) if (k != "folders" && k != "recent") appendLine("Setting $k = $value")
     }
 
-    private fun systemLog(): String = runCatching {
+    fun systemLog(): String = runCatching {
         // Android only lets an app read its own lines, from all of its processes.
         val p = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "4000").redirectErrorStream(true).start()
         // The PS2 core lists desktop keyboard shortcuts that do not exist here.
@@ -106,6 +106,9 @@ object Logs {
         }
     }
 
+    /** The logs of the last games, newest first. */
+    fun games(): List<File> = dir.listFiles { f -> f.name.startsWith("game-") }?.sortedByDescending { it.name }.orEmpty()
+
     fun clear() { dir.listFiles { f -> f.name.startsWith("game-") }?.forEach { it.delete() } }
 }
 
@@ -119,7 +122,7 @@ fun Activity.logMenu(selected: Int = 0, back: () -> Unit) {
         MenuItem("Record games", if (on) "On" else "Off", "check") { Logs.set(this, !on); again(1) },
         MenuItem("Delete logs", null, "restart") { Logs.clear(); again(2) },
     ), "Records buttons, sticks, screens, graphics driver and errors while you play. It includes the names of the games. " +
-        "Nothing is sent unless you share it.", selected) { window.decorView.post { window.decorView.post { if (!stay) back() } } }
+        "Nothing is sent unless you share it or send a report.", selected) { window.decorView.post { window.decorView.post { if (!stay) back() } } }
 }
 
 /** Hands the finished log, and nothing else, to the app the user picked in the share sheet. */

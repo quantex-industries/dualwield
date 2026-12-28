@@ -137,7 +137,7 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
         if (!SwitchSettings.on(activity, SwitchSettings.PREPARE)) return
         SwitchSettings.set(activity, SwitchSettings.PREPARE, "false")
         prepare.parentFile!!.mkdirs()
-        if (prepare.createNewFile()) (activity as? GameActivity)?.preparing { prepare.delete() }
+        if (prepare.createNewFile()) (activity as? GameActivity)?.preparing({ prepare.exists() }) { prepare.delete() }
     }
 
     @Volatile private var running = false
