@@ -1,0 +1,35 @@
+[package]
+name = "dwnet"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# metrics and the Apple path are left out to keep the library small
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "portmapper"] }
+tokio = { version = "=1.55.1", features = ["rt-multi-thread", "sync", "time", "net", "macros"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "1"
+bytes = "=1.12.2"
+data-encoding = "=2.12.0"
+getrandom = "=0.4.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.192"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.22.5"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+# not "abort": a panic in a task must not take the process down, and iroh needs unwinding on Android
+
+[profile.dev]
+debug = 0

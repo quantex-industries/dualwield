@@ -12,6 +12,11 @@
     <!-- Updates of DualWield itself, from its GitHub page. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Friends and party: notice another network, and keep a party alive while DualWield is in the background. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -68,6 +73,13 @@
             android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
             android:theme="@style/DualWield.Game"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|touchscreen|colorMode" />
+
+        <!-- Friends, party and game packets. A foreground service only while a party exists. -->
+        <service android:name=".net.NetService" android:exported="false" android:process=":net"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the direct connections of a multiplayer party that the user started" />
+        </service>
 
         <!-- Android reports here how an update went. -->
         <receiver android:name=".InstallReceiver" android:exported="false" />
