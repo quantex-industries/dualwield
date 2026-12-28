@@ -156,6 +156,7 @@ object NetHub {
     private val watchers = ArrayList<NetWatcher>()
     private var link: NetLink? = null
     private var users = 0
+    private var app: Context? = null
     @Volatile private var last: String? = null
     private var asked = false
     private var seen: MutableSet<String>? = null
@@ -181,6 +182,7 @@ object NetHub {
     fun open(c: Context) {
         if (users++ > 0) return
         val l = NetLinks.open(c) ?: return
+        app = c.applicationContext
         link = l
         run(l) { l.listen { e -> main.post { if (link === l) event(e) } } }
         refresh()
@@ -217,6 +219,9 @@ object NetHub {
 
     private fun take(s: NetState) {
         state = s
+        app?.let { c -> if (s.on) line.execute {
+            Notices.waiting(c, s.requests.map { it.id to it.name }, s.invites.map { i -> Triple(i.id, s.friends.firstOrNull { it.id == i.from }?.name ?: "A friend", i.title.ifEmpty { null }) })
+        } }
         tell { it.changed() }
         val ids = s.invites.map { "i" + it.id } + s.requests.map { "r" + it.id }
         val old = seen

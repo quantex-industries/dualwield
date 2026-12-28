@@ -44,7 +44,14 @@ class GuideTab(val name: String, val icon: String, val live: Boolean = false, va
 /** A picture of 16:9 in the guide. [badge]: a short text in its corner, such as the length of a clip. [name] is read out. */
 class GuideTile(val badge: String?, val name: String, val load: (ImageView) -> Unit, val act: () -> Unit)
 
+/** One target of a [GuideLine]. With [turn], left (-1) and right (1) change a value instead of moving on. */
+class GuideCell(val view: View, val key: String, val turn: ((Int) -> Unit)? = null, val act: () -> Unit)
+/** A line of a page with a look of its own. [view] contains the views of all [cells], or is the one of the only cell. */
+class GuideLine(val view: View, val cells: List<GuideCell>)
+
 interface GuideBuilder {
+    /** The context is the one of the screen that the guide is on. */
+    fun line(make: (Context) -> GuideLine)
     fun heading(text: String)
     fun note(text: String)
     fun row(item: MenuItem)
@@ -80,7 +87,7 @@ interface GuideBuilder {
  */
 @SuppressLint("ViewConstructor")
 class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<GuideTab>, start: Int, private val close: () -> Unit) : FrameLayout(c), GuideBuilder {
-    private class Cell(val view: View, val key: String, val act: () -> Unit)
+    private class Cell(val view: View, val key: String, val act: () -> Unit, val turn: ((Int) -> Unit)? = null)
 
     private val d = resources.displayMetrics.density
     var tab = start.coerceIn(0, tabs.size - 1)
@@ -378,6 +385,9 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         if (tabs[tab].live) rebuild() else { paintHeads(); sheet?.update() }
     }
 
+    /** Goes to the section with this name. */
+    fun show(name: String) { val i = tabs.indexOfFirst { it.name == name }; if (i >= 0) turn(i) }
+
     // ------------------------------------------------------------ second column
 
     override fun open(s: GuideSheet) {
@@ -432,6 +442,13 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         v.show(s)
         mark()
         requestLayout()
+    }
+
+    override fun line(make: (Context) -> GuideLine) {
+        half = null
+        val l = make(context)
+        rows += l.cells.map { x -> cell(x.view, x.key, x.act, x.turn) }
+        list.addView(l.view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(6) })
     }
 
     override fun heading(text: String) {
@@ -676,8 +693,8 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         private val soft = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40101014 }
     }
 
-    private fun cell(v: View, key: String, act: () -> Unit): Cell {
-        val cell = Cell(v, key, act)
+    private fun cell(v: View, key: String, act: () -> Unit, turn: ((Int) -> Unit)? = null): Cell {
+        val cell = Cell(v, key, act, turn)
         v.isFocusable = false
         v.setOnClickListener { Feedback.give(Feedback.Kind.TAP); run(cell) }
         guideLook(v, false)
@@ -723,6 +740,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
             if (!s.move(code) && beside) { inSheet = false; Feedback.give(Feedback.Kind.MOVE); mark() }
             return
         }
+        if (dx != 0) rows.getOrNull(row)?.getOrNull(col)?.turn?.let { it(dx); return }
         val to = row + dy
         val line = rows.getOrNull(to) ?: return
         if (dx != 0) {

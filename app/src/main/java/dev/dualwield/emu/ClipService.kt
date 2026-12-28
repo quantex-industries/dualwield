@@ -290,6 +290,7 @@ class ClipService : Service() {
                 silent == null && t?.heard == false -> "Clip saved, but Android gave it no sound"
                 else -> "Clip saved"
             }
+            if (saved) Notices.clip(this@ClipService, title ?: "DualWield", System.currentTimeMillis().toString())
             Capture.toast(this@ClipService, if (saved && why != null) "$text. $why" else text)
             Capture.publish(this@ClipService, 0)  // the file is there now
             session = null

@@ -68,10 +68,11 @@ class MainActivity : Activity() {
         compose()
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         if (state == null) friends.take(intent)
-        Update.finished(this)?.let { Toast.makeText(this, "DualWield is now version $it", Toast.LENGTH_LONG).show() }
+        Update.finished(this)?.let { Notices.installed(this, it); Toast.makeText(this, "DualWield is now version $it", Toast.LENGTH_LONG).show() }
         if (Update.isDue(this)) thread {
             // Quiet when there is no connection or nothing new.
             val r = runCatching { Update.find(this) }.getOrNull() ?: return@thread
+            Notices.update(this, r.version)
             runOnUiThread { if (resumed && !isFinishing) offer(r, "Later") {} }
         }
     }
@@ -182,6 +183,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        Feedback.load(this)
         syncLower()
         refresh()
         if (iisuPending && Store.hasAccess(this)) { iisuPending = false; addToIisu() }
@@ -449,8 +451,11 @@ class MainActivity : Activity() {
         friends.dropBanner()
         panel?.close(now = true)
         val g = current
+        val state = HomeState(g, { if (scanning && games.isEmpty()) null else games }, { closeGuide(); checkUpdate() }, { s -> closeGuide(); chooseDriver(s) }) {
+            if (it.kind == Notices.Kind.UPDATE) { closeGuide(); checkUpdate() } else guide?.follow(it)
+        }
         val tabs = listOf(GuideTab("DualWield", "handheld") {
-            homePage(this@MainActivity, null, { closeGuide(); select(0) }, { closeGuide(); openAll() }) { closeGuide(); play(it) }
+            homePage(this@MainActivity, null, state, { closeGuide(); select(0) }, { closeGuide(); openAll() }) { closeGuide(); play(it) }
         }, GuideTab("Party & chat", "party", live = true, alert = { NetHub.news() }) { partyPage(this@MainActivity, friends, g?.let { "Want to play ${it.title} (${it.system.label})?" }) },
         GuideTab("Game", "gamepad") {
             if (g == null) { note("Choose a game in your library first."); return@GuideTab }

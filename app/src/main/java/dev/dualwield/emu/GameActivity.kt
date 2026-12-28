@@ -327,9 +327,10 @@ class GameActivity : Activity() {
 
     private fun guideTabs(): List<GuideTab> {
         val a = this
+        val state = HomeState(Store.Game(rom, sys), { GuideLibrary.get(this) { guide?.rebuild() } }, null, null) { guide?.follow(it) }
         return listOf(
             GuideTab("DualWield", "handheld") {
-                homePage(a, rom, { library(false) }, { library(true) }) { g -> if (g.file == rom) closeGuide() else change(g) }
+                homePage(a, rom, state, { library(false) }, { library(true) }) { g -> if (g.file == rom) closeGuide() else change(g) }
             },
             GuideTab("Party & chat", "party", live = true, alert = { NetHub.news() }) { partyPage(a, friends, "I'm playing ${Store.cleanTitle(rom.nameWithoutExtension)} (${sys.label}). Join me!") },
             GuideTab("Game", "gamepad") { gameRows(this) },

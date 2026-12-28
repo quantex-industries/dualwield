@@ -431,6 +431,9 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
     private fun ring(x: Float, y: Float, r: Float) = lines.addCircle(x, y, r, Path.Direction.CW)
     private fun dot(x: Float, y: Float, r: Float) = shapes.addCircle(x, y, r, Path.Direction.CW)
 
+    private fun speaker() { line(3f, 9.5f, 6.5f, 9.5f, 11f, 5.5f, 11f, 18.5f, 6.5f, 14.5f, 3f, 14.5f); lines.close() }
+    private fun micStand() { lines.addArc(5.5f, 4.5f, 18.5f, 17.5f, 0f, 180f); line(12f, 17.5f, 12f, 21f); line(8.5f, 21f, 15.5f, 21f) }
+
     private fun shape() {
         when (name) {
             "play" -> triangle(7.5f, 12f)
@@ -538,10 +541,29 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
             "share" -> { line(12f, 14f, 12f, 3.5f); line(8f, 7.5f, 12f, 3.5f, 16f, 7.5f); line(8f, 10.5f, 5f, 10.5f, 5f, 20.5f, 19f, 20.5f, 19f, 10.5f, 16f, 10.5f) }
             "bin" -> { line(4.5f, 6.5f, 19.5f, 6.5f); line(9f, 6.5f, 9.5f, 3.5f, 14.5f, 3.5f, 15f, 6.5f); line(6.5f, 6.5f, 7.5f, 20.5f, 16.5f, 20.5f, 17.5f, 6.5f); line(12f, 10.5f, 12f, 16.5f) }
             "log" -> { box(5f, 3.5f, 19f, 20.5f, 2f); line(8.5f, 8f, 15.5f, 8f); line(8.5f, 12f, 15.5f, 12f); line(8.5f, 16f, 12.5f, 16f) }
-            "record" -> { ring(12f, 12f, 9f); dot(12f, 12f, 4.5f) }
-            "camera" -> {
-                line(3f, 7.5f, 7.5f, 7.5f, 9.3f, 4.5f, 14.7f, 4.5f, 16.5f, 7.5f, 21f, 7.5f, 21f, 19.5f, 3f, 19.5f); lines.close(); ring(12f, 13.2f, 3.6f)
+            "bell" -> {
+                line(4.5f, 17f, 6.5f, 14.5f, 6.5f, 9.5f); lines.arcTo(6.5f, 4f, 17.5f, 15f, 180f, 180f, false); lines.lineTo(17.5f, 14.5f); lines.lineTo(19.5f, 17f); lines.close()
+                lines.addArc(9.5f, 16.5f, 14.5f, 21.5f, 20f, 140f); line(12f, 4f, 12f, 2.8f)
             }
+            // A ticket with a triangle on it.
+            "pass" -> {
+                line(4f, 6f, 20f, 6f); lines.arcTo(18f, 6f, 22f, 10f, 270f, 90f, false); lines.arcTo(19.5f, 9.5f, 24.5f, 14.5f, 270f, -180f, false)
+                lines.arcTo(18f, 14f, 22f, 18f, 0f, 90f, false); lines.lineTo(4f, 18f); lines.arcTo(2f, 14f, 6f, 18f, 90f, 90f, false)
+                lines.arcTo(-0.5f, 9.5f, 4.5f, 14.5f, 90f, -180f, false); lines.arcTo(2f, 6f, 6f, 10f, 180f, 90f, false); lines.close()
+                shapes.moveTo(10f, 8.8f); shapes.lineTo(15.4f, 12f); shapes.lineTo(10f, 15.2f); shapes.close()
+            }
+            "store" -> { line(5f, 8.5f, 19f, 8.5f, 20f, 20.5f, 4f, 20.5f); lines.close(); lines.addArc(8f, 3.5f, 16f, 11.5f, 180f, 180f); lines.lineTo(16f, 11.5f); line(8f, 7.5f, 8f, 11.5f) }
+            "search" -> { ring(10.5f, 10.5f, 6.5f); line(15.3f, 15.3f, 20.5f, 20.5f) }
+            "volume" -> { speaker(); lines.addArc(9f, 8f, 17f, 16f, -45f, 90f); lines.addArc(7f, 5f, 21f, 19f, -45f, 90f) }
+            "mute" -> { speaker(); line(16f, 9.5f, 21f, 14.5f); line(21f, 9.5f, 16f, 14.5f) }
+            // In use, not in use, and muted by the user.
+            "mic" -> { shapes.addRoundRect(8.5f, 2.5f, 15.5f, 14.5f, 3.5f, 3.5f, Path.Direction.CW); micStand() }
+            "mic_off" -> { box(9f, 3f, 15f, 14f, 3f); micStand() }
+            "mic_muted" -> { box(9f, 3f, 15f, 14f, 3f); micStand(); line(4f, 3.5f, 20f, 20.5f) }
+            "camera" -> { line(4f, 7.5f, 7.5f, 7.5f, 9.3f, 4.5f, 14.7f, 4.5f, 16.5f, 7.5f, 20f, 7.5f); lines.arcTo(19f, 7.5f, 21f, 9.5f, 270f, 90f, false)
+                lines.lineTo(21f, 19f); lines.lineTo(3f, 19f); lines.lineTo(3f, 8.5f); lines.close(); ring(12f, 13f, 3.4f) }
+            "record" -> { ring(12f, 12f, 9f); dot(12f, 12f, 4.6f) }
+            "library" -> { box(3.5f, 10f, 20.5f, 20.5f, 2f); line(5.5f, 6.5f, 18.5f, 6.5f); line(8f, 3f, 16f, 3f) }
             "remap" -> {
                 line(4f, 8f, 19f, 8f); line(16f, 5f, 19f, 8f, 16f, 11f)
                 line(20f, 16f, 5f, 16f); line(8f, 13f, 5f, 16f, 8f, 19f)
@@ -557,6 +579,7 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
         private val PINS = floatArrayOf(9.5f, 14.5f)
         val NAMES = setOf("person", "friends", "party", "add", "chat", "home", "play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
             "driver", "gamepad", "folder", "chip", "link", "info", "download", "check", "pad", "remap", "pause", "shuffle", "sound", "haptics",
-            "close", "back", "next", "disc", "handheld", "shelf", "report", "share", "bin", "log", "record", "camera")
+            "close", "back", "next", "disc", "handheld", "shelf", "report", "share", "bin", "log",
+            "bell", "pass", "store", "search", "volume", "mute", "mic", "mic_off", "mic_muted", "camera", "record", "library")
     }
 }
