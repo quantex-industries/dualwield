@@ -100,6 +100,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     private val foot = LinearLayout(c).apply { gravity = Gravity.CENTER; clipChildren = false; setPadding(c.dp(14), c.dp(6), c.dp(14), c.dp(12)) }
     private val hints = LinearLayout(c)
     private val pages = ArrayList<GuideTab>()
+    private val corner = status()
     private val pane = object : LinearLayout(c) {
         private val box = RectF()
         private val solid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF0141518.toInt() }
@@ -146,7 +147,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
             }, LinearLayout.LayoutParams(-1, -2))
         }
         addView(pane)
-        if (!below) addView(status(), LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, c.dp(16), c.dp(24), 0) })
+        if (!below) addView(corner, LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, c.dp(16), c.dp(24), 0) })
         alpha = 0f
         rebuild()
         // A moment of time for the blurred picture, but the screen comes also without it.
@@ -267,6 +268,8 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
             height = -1
             if (below) setMargins(0, 0, 0, 0) else setMargins(gap + cut, max(gap, top), gap, max(gap, end))
         }
+        // Where the bar of the system is visible, it already shows the time and the battery.
+        corner.visibility = if (top > 0) GONE else VISIBLE
         super.onMeasure(w, h)
     }
 
