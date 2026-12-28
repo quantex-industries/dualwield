@@ -67,6 +67,7 @@ class MainActivity : Activity() {
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION }
         compose()
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        if (state == null) friends.take(intent)
         Update.finished(this)?.let { Toast.makeText(this, "DualWield is now version $it", Toast.LENGTH_LONG).show() }
         if (Update.isDue(this)) thread {
             // Quiet when there is no connection or nothing new.
@@ -108,10 +109,12 @@ class MainActivity : Activity() {
             setOnScrollChangeListener { _, _, _, _, _ -> bar.invalidate() }
         }
         val gear = glassButton(backdrop, "gear", "Settings", 54, focus = true) { settings() }
+        val guide = glassButton(backdrop, "party", "Friends and guide", 54, focus = true) { openGuide() }
         val dock = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false; clipToPadding = false
             addView(shelfBar, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(16), dp(8), dp(10), dp(10)) })
+            addView(guide, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(8) })
             addView(gear, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(16) })
         }
         root = FrameLayout(this).apply {
@@ -136,6 +139,7 @@ class MainActivity : Activity() {
         // Settings lie over the old picture of the library.
         panel?.close(now = true)
         closeGuide(now = true)
+        friends.dropBanner()
         compose()
         show()
         root.requestApplyInsets()
@@ -183,7 +187,21 @@ class MainActivity : Activity() {
         if (iisuPending && Store.hasAccess(this)) { iisuPending = false; addToIisu() }
     }
 
+    private val friends by lazy { NetUi(object : NetHost {
+        override val activity get() = this@MainActivity
+        override val guide get() = this@MainActivity.guide
+        override val game get() = current
+        override val playing = false
+        override val root get() = this@MainActivity.root
+        override fun openParty() = openGuide("Party & chat")
+        override fun closeGuide() = this@MainActivity.closeGuide()
+        override fun launch(g: Store.Game, session: String) = play(g, session = session)
+    }) }
+
+    override fun onStart() { super.onStart(); friends.start() }
+
     override fun onStop() {
+        friends.stop()
         resumed = false
         syncLower()   // the game or the frontend may want that screen
         super.onStop()
@@ -304,6 +322,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(i: Intent) {
         super.onNewIntent(i)
+        friends.take(i)
         if (!i.hasExtra("all")) return
         panel?.close(now = true)
         if (i.getBooleanExtra("all", false)) openAll() else select(0)
@@ -322,6 +341,7 @@ class MainActivity : Activity() {
         // Short press: the guide. Held for 3 seconds: a clip.
         if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) return HoldButton.key(this, e) { if (guide != null) closeGuide() else openGuide() }
         guide?.let { return it.key(e) || super.dispatchKeyEvent(e) }
+        if (friends.key(e)) return true
         panel?.let { if (it.key(e)) return true }
         if (e.action != KeyEvent.ACTION_DOWN || e.keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) return super.dispatchKeyEvent(e)
         val focus = currentFocus
@@ -408,10 +428,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun play(g: Store.Game, slot: Int = 0) {
+    private fun play(g: Store.Game, slot: Int = 0, session: String? = null) {
         Feedback.give(Feedback.Kind.LAUNCH)
         panel?.close(now = true)
-        thread { runCatching { LaunchActivity.start(this, g.file, g.system, slot) }.onFailure { e -> runOnUiThread {
+        thread { runCatching { LaunchActivity.start(this, g.file, g.system, slot, session) }.onFailure { e -> runOnUiThread {
             if (e is External.Missing) glassMenu(e.app.name, listOf(
                 MenuItem("Open its page", null, "link") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.app.page))) },
                 MenuItem("Cancel", null, null) {}), e.message)
@@ -424,24 +444,26 @@ class MainActivity : Activity() {
     private var guide: PauseGuide? = null
 
     /** The same guide as in a game, for the Xbox button. */
-    private fun openGuide() {
+    private fun openGuide(page: String? = null) {
         if (guide != null) return
+        friends.dropBanner()
         panel?.close(now = true)
         val g = current
         val tabs = listOf(GuideTab("DualWield", "handheld") {
             homePage(this@MainActivity, null, { closeGuide(); select(0) }, { closeGuide(); openAll() }) { closeGuide(); play(it) }
-        }, GuideTab("Party & chat", "friends") { friendRows(this@MainActivity, g?.let { "Want to play ${it.title} (${it.system.label})?" }) },
+        }, GuideTab("Party & chat", "party", live = true, alert = { NetHub.news() }) { partyPage(this@MainActivity, friends, g?.let { "Want to play ${it.title} (${it.system.label})?" }) },
         GuideTab("Game", "gamepad") {
             if (g == null) { note("Choose a game in your library first."); return@GuideTab }
             header(g)
             row(MenuItem("Play", null, "play") { closeGuide(); play(g) })
             for (s in saves[g.file].orEmpty()) row(MenuItem("Continue", s.label, "save") { closeGuide(); play(s.game, s.slot) })
             if (shown.size > 1) row(MenuItem("Surprise me", null, "shuffle") { closeGuide(); shuffle() })
-        }, GuideTab("Share", "camera") { sharePage(this@MainActivity) { closeGuide() } }, GuideTab("Account", "person") {
+        }, GuideTab("Share", "camera") { sharePage(this@MainActivity) { closeGuide() } }, GuideTab("Account", "person", live = true) {
+            accountPage(this@MainActivity, friends)
             row(MenuItem("All settings", null, "gear") { closeGuide(); settings(controller = true) })
             row(MenuItem("Controls", null, "remap") { closeGuide(); controlsMenu() })
         })
-        val v = PauseGuide(this, false, tabs, 0) { closeGuide() }
+        val v = PauseGuide(this, false, tabs, tabs.indexOfFirst { it.name == page }) { closeGuide() }
         guide = v
         root.addView(v, FrameLayout.LayoutParams(-1, -1))
         Frost.take(this) { f -> if (guide === v) v.behind(f, null) }

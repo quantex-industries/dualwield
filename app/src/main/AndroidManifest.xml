@@ -51,6 +51,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Links to a friend or a party. The app only asks; nothing happens without a yes. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dualwield" android:host="friend" />
+                <data android:scheme="dualwield" android:host="party" />
+            </intent-filter>
         </activity>
 
         <!-- Entry point for iiSU and other frontends. It must not share a task with the game:

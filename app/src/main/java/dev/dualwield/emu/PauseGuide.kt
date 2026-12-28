@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
@@ -14,6 +15,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.net.Uri
 import android.os.BatteryManager
 import android.view.Display
@@ -33,8 +35,11 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-/** One section of the [PauseGuide]. [build] runs again after every change. */
-class GuideTab(val name: String, val icon: String, val build: GuideBuilder.() -> Unit)
+/**
+ * One section of the [PauseGuide]. [build] runs again after every change. [live]: also after news from the network.
+ * [alert]: something waits there for an answer.
+ */
+class GuideTab(val name: String, val icon: String, val live: Boolean = false, val alert: () -> Boolean = { false }, val build: GuideBuilder.() -> Unit)
 
 /** A picture of 16:9 in the guide. [badge]: a short text in its corner, such as the length of a clip. [name] is read out. */
 class GuideTile(val badge: String?, val name: String, val load: (ImageView) -> Unit, val act: () -> Unit)
@@ -54,6 +59,13 @@ interface GuideBuilder {
     fun layouts(now: DsLayout, pick: (DsLayout) -> Unit)
     /** Pictures side by side. [large]: fewer in a line. */
     fun tiles(items: List<GuideTile>, large: Boolean = false)
+    /** Somebody. [online] is null if it does not matter. */
+    fun person(id: String, name: String, detail: String, online: Boolean?, unread: Int = 0, act: () -> Unit)
+    /** Short answers beside each other. [id] keeps them apart from the same answers in other lines. */
+    fun buttons(id: String, vararg items: MenuItem)
+    fun open(s: GuideSheet)
+    /** Closes the page that was opened last. */
+    fun back()
     fun rebuild()
     /** Like [rebuild], for a page that now shows something else: begins at its top. */
     fun restart()
@@ -63,11 +75,12 @@ interface GuideBuilder {
  * The pause screen. With one screen it is a panel at the left with the paused game beside it, in the manner of the Xbox
  * Series X guide: sections in a row of symbols on top, a list below, and the buttons at the bottom. With [below] it fills
  * the lower screen with larger targets for the thumbs. The view never has Android's focus: the game screen passes all
- * keys to [key], because the lower screen can not get any.
+ * keys to [key], because the lower screen can not get any. A [GuideSheet] is a second column, or covers the first one if
+ * there is no room. Text is typed in a window of its own, see [glassInput].
  */
 @SuppressLint("ViewConstructor")
 class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<GuideTab>, start: Int, private val close: () -> Unit) : FrameLayout(c), GuideBuilder {
-    private class Cell(val view: View, val act: () -> Unit)
+    private class Cell(val view: View, val key: String, val act: () -> Unit)
 
     private val d = resources.displayMetrics.density
     var tab = start.coerceIn(0, tabs.size - 1)
@@ -82,7 +95,16 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     private val picture = Paint(Paint.FILTER_BITMAP_FLAG)
     private val whole = RectF()
 
-    private val glass = FrostedGlass(c, 0xFF2A2F3A.toInt(), 0.10f, 0.20f)
+    private val sheets = ArrayList<GuideSheet>()
+    private var sheet: SheetView? = null
+    /** The keys go to the sheet. */
+    private var inSheet = false
+    /** There is room for both columns. */
+    private var beside = false
+    private var fromList = false
+    private var touching = false
+    private var stale = false
+
     private var frost: Frost? = null
     private val list = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
     private val scroll = ScrollView(c).apply {
@@ -110,17 +132,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     private val hints = LinearLayout(c)
     private val pages = ArrayList<GuideTab>()
     private val corner = status()
-    private val pane = object : LinearLayout(c) {
-        private val box = RectF()
-        private val solid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF0141518.toInt() }
-        private val veil = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (below) 0x59000000 else 0x4D0A0B0E }
-        override fun onDraw(c: Canvas) {
-            box.set(0f, 0f, width.toFloat(), height.toFloat())
-            val r = if (below) 0f else 28 * d
-            if (frost == null) c.drawRoundRect(box, r, r, solid) else glass.draw(c, box, r, this.left.toFloat(), top.toFloat())
-            c.drawRoundRect(box, r, r, veil)
-        }
-    }
+    private val pane = GlassPane(c, below)
 
     init {
         setWillNotDraw(false)
@@ -128,10 +140,6 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         accessibilityPaneTitle = "Paused"
         pane.apply {
-            orientation = LinearLayout.VERTICAL
-            setWillNotDraw(false)
-            isClickable = true
-            isFocusable = false
             if (below) addView(status().apply { gravity = Gravity.END; setPadding(c.dp(20), c.dp(14), c.dp(20), 0) }, LinearLayout.LayoutParams(-1, -2))
             addView(LinearLayout(c).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -210,7 +218,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
                     background = GradientDrawable().apply { cornerRadius = 8 * d; setColor(ACCENT) }
                 }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, c.dp(5), c.dp(8), 0) })
                 contentDescription = listOfNotNull(m.label, m.value).joinToString(", ")
-            }, m.action)
+            }, "dock ${m.label}", m.action)
         }
         foot.removeAllViews()
         cells.forEachIndexed { i, x -> foot.addView(x.view, LinearLayout.LayoutParams(0, c.dp(if (below) 58 else 46), 1f).apply { if (i > 0) marginStart = c.dp(6) }) }
@@ -219,7 +227,9 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     private var docked: List<Cell>? = null
 
     override fun page(title: String, build: GuideBuilder.() -> Unit) {
-        pages += GuideTab(title, "", build)
+        pages += GuideTab(title, "", build = build)
+        rows.clear()
+        dropSheets()
         turned()
     }
 
@@ -235,8 +245,8 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
 
     private fun glaze() {
         val f = frost ?: return
-        if (width > 0 && height > 0) glass.set(f, width, height)
-        pane.invalidate()
+        pane.glaze(f, width, height)
+        sheet?.glaze(f, width, height)
         invalidate()
     }
 
@@ -253,9 +263,10 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     fun leave(now: Boolean, done: () -> Unit) {
         if (left) return
         left = true
+        sheets.lastOrNull()?.shown?.invoke(false)
         if (now || !shown) { done(); return }
         Feedback.give(Feedback.Kind.BACK)
-        if (!below) pane.animate().translationX(-60 * d).setDuration(150).start()
+        if (!below) { pane.animate().translationX(-60 * d).setDuration(150).start(); sheet?.animate()?.translationX(-60 * d)?.setDuration(150)?.start() }
         animate().alpha(0f).setDuration(150).withEndAction(done).start()
     }
 
@@ -272,13 +283,24 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         // Upright, the bars of the system stay visible.
         @Suppress("DEPRECATION") val top = if (below) 0 else rootWindowInsets?.systemWindowInsetTop ?: 0
         @Suppress("DEPRECATION") val end = if (below) 0 else rootWindowInsets?.systemWindowInsetBottom ?: 0
-        pane.layoutParams = (pane.layoutParams as LayoutParams).apply {
-            width = if (below) -1 else min(context.dp(372), ww - 2 * gap - cut)
-            height = -1
-            if (below) setMargins(0, 0, 0, 0) else setMargins(gap + cut, max(gap, top), gap, max(gap, end))
+        val room = ww - 2 * gap - cut
+        val own = if (below) ww else min(context.dp(372), room)
+        val rest = room - own - gap
+        beside = if (below) ww >= context.dp(700) else rest >= context.dp(280)
+        val second = if (!beside) own else if (below) ww * 48 / 100 else min(rest, context.dp(430))
+        fun place(v: View, x: Int, w: Int) {
+            v.layoutParams = (v.layoutParams as LayoutParams).apply {
+                width = w
+                height = -1
+                if (below) setMargins(x, 0, 0, 0) else setMargins(gap + cut + x, max(gap, top), gap, max(gap, end))
+            }
         }
         // Where the bar of the system is visible, it already shows the time and the battery.
         corner.visibility = if (top > 0) GONE else VISIBLE
+        val s = sheet
+        place(pane, 0, if (below && beside && s != null) own - second else own)
+        if (s != null) place(s, if (!beside) 0 else if (below) own - second else own + gap, second)
+        pane.visibility = if (s != null && !beside) INVISIBLE else VISIBLE
         super.onMeasure(w, h)
     }
 
@@ -296,14 +318,9 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     private fun turn(i: Int) {
         tab = (i + tabs.size) % tabs.size
         pages.clear()
+        rows.clear()
+        dropSheets()
         Feedback.give(Feedback.Kind.TAB)
-        turned()
-    }
-
-    private fun back() {
-        if (pages.isEmpty()) { close(); return }
-        pages.removeAt(pages.size - 1)
-        Feedback.give(Feedback.Kind.BACK)
         turned()
     }
 
@@ -317,6 +334,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
 
     override fun rebuild() {
         if (left) return
+        val key = rows.getOrNull(row)?.getOrNull(col)?.key
         rows.clear()
         list.removeAllViews()
         half = null
@@ -329,16 +347,91 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         name.text = now.name
         // The first page needs the room, and says itself what it is.
         name.visibility = if (tab == 0 && pages.isEmpty()) GONE else VISIBLE
+        // The same item stays chosen when others came or went above it.
+        if (key != null && rows.getOrNull(row)?.getOrNull(col)?.key != key)
+            rows.forEachIndexed { i, r -> r.forEachIndexed { k, x -> if (x.key == key) { row = i; col = k } } }
+        paintHeads()
+        row = row.coerceIn(0, max(0, rows.size - 1))
+        col = col.coerceIn(0, max(0, (rows.getOrNull(row)?.size ?: 1) - 1))
+        mark()
+        sheet?.update()
+    }
+
+    private fun paintHeads() {
         heads.forEachIndexed { i, h ->
             val on = i == tab
             h.isSelected = on
             h.background = GradientDrawable().apply { cornerRadius = 14 * d; setColor(if (on) INK else 0x14FFFFFF) }
-            (h.getChildAt(0) as ImageView).setImageDrawable(IconDrawable(tabs[i].icon, if (on) BG else INK))
+            (h.getChildAt(0) as ImageView).apply {
+                setImageDrawable(IconDrawable(tabs[i].icon, if (on) BG else INK))
+                val far = context.dp(14)
+                foreground = if (tabs[i].alert()) InsetDrawable(GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ACCENT) }, far, 0, 0, far) else null
+            }
             (h.getChildAt(1) as? android.widget.TextView)?.setTextColor(if (on) BG else INK)
         }
-        row = row.coerceIn(0, max(0, rows.size - 1))
-        col = col.coerceIn(0, max(0, (rows.getOrNull(row)?.size ?: 1) - 1))
+    }
+
+    /** News from the network. Not under a finger, because the item below it would be another one. */
+    fun refresh() {
+        if (left) return
+        if (touching) { stale = true; return }
+        if (tabs[tab].live) rebuild() else { paintHeads(); sheet?.update() }
+    }
+
+    // ------------------------------------------------------------ second column
+
+    override fun open(s: GuideSheet) {
+        // Chosen in the list: this replaces what was open.
+        if (fromList) { sheets.lastOrNull()?.shown?.invoke(false); sheets.clear() } else sheets.lastOrNull()?.shown?.invoke(false)
+        sheets += s
+        present(s)
+    }
+
+    override fun back() {
+        val gone = sheets.removeLastOrNull()
+        if (gone == null) {
+            if (pages.isEmpty()) { close(); return }
+            pages.removeAt(pages.size - 1)
+            rows.clear()
+            Feedback.give(Feedback.Kind.BACK)
+            turned()
+            return
+        }
+        gone.shown(false)
+        Feedback.give(Feedback.Kind.BACK)
+        val s = sheets.lastOrNull()
+        if (s != null) present(s) else removeSheet()
+    }
+
+    private fun dropSheets() {
+        sheets.lastOrNull()?.shown?.invoke(false)
+        sheets.clear()
+        removeSheet()
+    }
+
+    private fun removeSheet() {
+        sheet?.let(::removeView)
+        sheet = null
+        inSheet = false
+        pane.visibility = VISIBLE
         mark()
+        requestLayout()
+    }
+
+    private fun present(s: GuideSheet) {
+        val v = sheet ?: SheetView(context, below) { back() }.also {
+            sheet = it
+            addView(it, LayoutParams(-1, -1))
+            frost?.let { f -> it.glaze(f, width, height) }
+            it.alpha = 0f
+            it.translationX = -24 * d
+            it.animate().alpha(1f).translationX(0f).setDuration(200).setInterpolator(DecelerateInterpolator(2f)).start()
+        }
+        inSheet = true
+        s.shown(true)
+        v.show(s)
+        mark()
+        requestLayout()
     }
 
     override fun heading(text: String) {
@@ -375,7 +468,71 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
                 if (item.value != null) addView(c.label(item.value, 13f, 450, INK_MUTED, 2).apply { gravity = Gravity.END; maxWidth = c.dp(140) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(10) })
             }
         }
-        val cell = cell(v, item.action)
+        place(v, cell(v, item.label, item.action))
+    }
+
+    override fun person(id: String, name: String, detail: String, online: Boolean?, unread: Int, act: () -> Unit) {
+        val c = context
+        val v = LinearLayout(c).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = c.dp(if (below) 66 else 58)
+            setPadding(c.dp(12), c.dp(8), c.dp(14), c.dp(8))
+            addView(Face(c, id, name, online), LinearLayout.LayoutParams(c.dp(38), c.dp(38)).apply { marginEnd = c.dp(12) })
+            addView(LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(c.label(name, 15f, 600, if (online == false) INK_MUTED else INK))
+                addView(c.label(detail, 12f, 450, INK_MUTED).apply { setPadding(0, c.dp(4), 0, 0) })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (unread > 0) addView(c.label(if (unread > 99) "99+" else "$unread", 11f, 750).apply {
+                gravity = Gravity.CENTER
+                minWidth = c.dp(20)
+                setPadding(c.dp(6), c.dp(4), c.dp(6), c.dp(4))
+                background = GradientDrawable().apply { cornerRadius = 10 * d; setColor(ACCENT) }
+                contentDescription = "$unread new"
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
+        }
+        place(v, cell(v, id, act))
+    }
+
+    override fun buttons(id: String, vararg items: MenuItem) {
+        half = null
+        val c = context
+        val cells = items.map { item ->
+            cell(LinearLayout(c).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = c.dp(if (below) 54 else 44)
+                setPadding(c.dp(8), c.dp(8), c.dp(8), c.dp(8))
+                item.icon?.let { addView(ImageView(c).apply { setImageDrawable(IconDrawable(it, INK)) }, LinearLayout.LayoutParams(c.dp(18), c.dp(18)).apply { marginEnd = c.dp(8) }) }
+                addView(c.label(item.label, 14f, 600))
+            }, id + item.label, item.action)
+        }
+        rows += cells
+        list.addView(LinearLayout(c).apply {
+            cells.forEachIndexed { i, x -> addView(x.view, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = c.dp(6) }) }
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(10) })
+    }
+
+    /** The first letter on a colour of its own, and a dot for online. */
+    private class Face(c: Context, id: String, name: String, private val online: Boolean?) : View(c) {
+        private val d = resources.displayMetrics.density
+        private val letter = name.take(if (name.firstOrNull()?.isHighSurrogate() == true) 2 else 1).uppercase()
+        private val back = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.HSVToColor(floatArrayOf((id.hashCode() and 0xFFFF) % 360f, 0.55f, if (online == false) 0.35f else 0.62f)) }
+        private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = INK; textSize = 17 * d; typeface = Type.of(c, 700); textAlign = Paint.Align.CENTER }
+        private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun onDraw(c: Canvas) {
+            val r = width / 2f
+            c.drawCircle(r, r, r, back)
+            c.drawText(letter, r, r - (ink.ascent() + ink.descent()) / 2, ink)
+            if (online != true) return
+            val at = width - 5 * d
+            dot.color = 0xFF1A1C20.toInt(); c.drawCircle(at, at, 7 * d, dot)
+            dot.color = 0xFF35D07F.toInt(); c.drawCircle(at, at, 5 * d, dot)
+        }
+    }
+
+    private fun place(v: View, cell: Cell) {
+        val c = context
         val open = half
         if (below && open != null) {
             open.addView(v, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = c.dp(8) })
@@ -402,7 +559,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
             gravity = Gravity.CENTER
             minWidth = c.dp(58); minHeight = c.dp(42)
             contentDescription = "$text, slot $n"
-        }, act)
+        }, "$text $n", act)
         val cells = listOfNotNull(if (s != null) button("Load", load) else null, button("Save", save))
         rows += cells
         list.addView(LinearLayout(c).apply {
@@ -431,7 +588,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
                     addView(Sketch(c, l, l == now), LinearLayout.LayoutParams(c.dp(70), c.dp(38)))
                     addView(c.label(l.label, 12f, 600, if (l == now) ACCENT else INK).apply { setPadding(0, c.dp(7), 0, 0) }, LinearLayout.LayoutParams(-2, -2))
                     contentDescription = if (l == now) "${l.label}, chosen" else l.label
-                }) { pick(l) }
+                }, l.label) { pick(l) }
             }
             rows += cells
             list.addView(LinearLayout(c).apply {
@@ -446,7 +603,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         val c = context
         val n = (if (below) 3 else 2) - if (large) 1 else 0
         for (part in items.chunked(n)) {
-            val cells = part.map { t -> cell(Tile(c, t), t.act) }
+            val cells = part.map { t -> cell(Tile(c, t), t.name, t.act) }
             rows += cells
             list.addView(LinearLayout(c).apply {
                 for (i in 0 until n) addView(cells.getOrNull(i)?.view ?: View(c), LinearLayout.LayoutParams(0, if (i < cells.size) -2 else 1, 1f).apply { if (i > 0) marginStart = c.dp(6) })
@@ -519,25 +676,36 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         private val soft = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40101014 }
     }
 
-    private fun cell(v: View, act: () -> Unit): Cell {
-        val cell = Cell(v, act)
+    private fun cell(v: View, key: String, act: () -> Unit): Cell {
+        val cell = Cell(v, key, act)
         v.isFocusable = false
-        v.setOnClickListener { Feedback.give(Feedback.Kind.TAP); if (!left) act() }
-        look(v, false)
+        v.setOnClickListener { Feedback.give(Feedback.Kind.TAP); run(cell) }
+        guideLook(v, false)
         return cell
     }
 
-    private fun look(v: View, on: Boolean) {
-        v.background = GradientDrawable().apply { cornerRadius = 15 * d; setColor(if (on) 0x3DFFFFFF else 0x14FFFFFF); if (on) setStroke((2.5f * d).toInt(), INK) }
+    private fun run(x: Cell) {
+        if (left) return
+        fromList = true
+        try { x.act() } finally { fromList = false }
     }
 
-    private fun mark() { rows.forEachIndexed { i, r -> r.forEachIndexed { k, x -> look(x.view, ring && i == row && k == col) } } }
+    private fun mark() {
+        rows.forEachIndexed { i, r -> r.forEachIndexed { k, x -> guideLook(x.view, ring && !inSheet && i == row && k == col) } }
+        sheet?.mark(ring && inSheet)
+    }
 
     // ------------------------------------------------------------ input
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN && ring) { ring = false; mark() }
-        return super.dispatchTouchEvent(e)
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { touching = true; if (ring) { ring = false; mark() } }
+        val used = super.dispatchTouchEvent(e)
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            touching = false
+            // After the click, which is also on its way.
+            if (stale) { stale = false; post { refresh() } }
+        }
+        return used
     }
 
     /** A tap on the game goes back to it. */
@@ -549,9 +717,18 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
 
     private fun move(dy: Int, dx: Int) {
         if (!ring) { ring = true; mark(); return }
+        val s = sheet
+        if (s != null && inSheet) {
+            val code = if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else if (dx > 0) KeyEvent.KEYCODE_DPAD_RIGHT else if (dy < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+            if (!s.move(code) && beside) { inSheet = false; Feedback.give(Feedback.Kind.MOVE); mark() }
+            return
+        }
         val to = row + dy
         val line = rows.getOrNull(to) ?: return
-        if (dx != 0) { if (col + dx !in line.indices) return; col += dx }
+        if (dx != 0) {
+            if (col + dx !in line.indices) { if (dx > 0 && s != null) { inSheet = true; Feedback.give(Feedback.Kind.MOVE); mark() }; return }
+            col += dx
+        }
         else {
             // The nearest one above or below, because lines have different numbers of items.
             val x = middle(rows[row][min(col, rows[row].size - 1)].view)
@@ -581,17 +758,18 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
                 else if (armed == code) {
                     armed = 0
                     if (e.isCanceled || left) return true
-                    if (code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BACK) back()
-                    else if (code == KeyEvent.KEYCODE_BUTTON_START || code == KeyEvent.KEYCODE_BUTTON_MODE) close()
-                    else if (!ring) { ring = true; mark() } else rows.getOrNull(row)?.getOrNull(col)?.let { Feedback.give(Feedback.Kind.TAP); it.act() }
+                    if (code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_BUTTON_START || code == KeyEvent.KEYCODE_BUTTON_MODE) {
+                        if (code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BACK) back() else close()
+                    } else if (!ring) { ring = true; mark() } else if (inSheet) sheet?.press()
+                    else rows.getOrNull(row)?.getOrNull(col)?.let { Feedback.give(Feedback.Kind.TAP); run(it) }
                 }
             }
             KeyEvent.KEYCODE_DPAD_UP -> if (down) move(-1, 0)
             KeyEvent.KEYCODE_DPAD_DOWN -> if (down) move(1, 0)
             KeyEvent.KEYCODE_DPAD_LEFT -> if (down) move(0, -1)
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (down) move(0, 1)
-            KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_PAGE_UP -> if (down && e.repeatCount == 0) turn(tab - 1)
-            KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_PAGE_DOWN -> if (down && e.repeatCount == 0) turn(tab + 1)
+            KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_PAGE_UP -> if (down) { if (sheet != null && !beside) sheet?.page(true) else if (e.repeatCount == 0) turn(tab - 1) }
+            KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_PAGE_DOWN -> if (down) { if (sheet != null && !beside) sheet?.page(false) else if (e.repeatCount == 0) turn(tab + 1) }
             else -> return KeyEvent.isGamepadButton(code)
         }
         return true

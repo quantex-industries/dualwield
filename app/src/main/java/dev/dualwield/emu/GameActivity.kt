@@ -53,6 +53,18 @@ class GameActivity : Activity() {
     @Volatile private var wideCode: String? = null
     private lateinit var input: InputMapper
     private var loading: Loading? = null
+
+    private val friends by lazy { NetUi(object : NetHost {
+        override val activity get() = this@GameActivity
+        override val guide get() = this@GameActivity.guide
+        override val game get() = Store.Game(rom, sys)
+        override val playing = true
+        override val root get() = if (closing) null else view.parent as? FrameLayout
+        override fun openParty() = showMenu("Party & chat")
+        override fun closeGuide() = this@GameActivity.closeGuide()
+        override fun hold(on: Boolean) { menuOpen = on; ui.post { updatePause(); hideBars() } }
+        override fun hosting() { intent.putExtra("net_session", "host") }
+    }) }
     private var net: NetSession? = null
 
     /** From any thread. */
@@ -291,11 +303,13 @@ class GameActivity : Activity() {
     private fun loadState() { if (engine.libretro) Native.loadState(stateFile().path) }
 
     /** The pause screen: beside the game with one screen, and on the lower screen if there is one. */
-    private fun showMenu() {
+    private fun showMenu(page: String? = null) {
         if (menuOpen || controlsOpen || closing || guide != null) return
         val below = bottom
-        val g = PauseGuide(below?.context ?: this, below != null, guideTabs(), 0) { closeGuide() }
+        val tabs = guideTabs()
+        val g = PauseGuide(below?.context ?: this, below != null, tabs, tabs.indexOfFirst { it.name == page }) { closeGuide() }
         guide = g
+        friends.dropBanner()
         updatePause()
         if (below != null) below.cover(g) else (view.parent as FrameLayout).addView(g, FrameLayout.LayoutParams(-1, -1))
         // A paused DS game is drawn again with every change. The others show the picture from the moment of the pause.
@@ -317,10 +331,11 @@ class GameActivity : Activity() {
             GuideTab("DualWield", "handheld") {
                 homePage(a, rom, { library(false) }, { library(true) }) { g -> if (g.file == rom) closeGuide() else change(g) }
             },
-            GuideTab("Party & chat", "friends") { friendRows(a, "I'm playing ${Store.cleanTitle(rom.nameWithoutExtension)} (${sys.label}). Join me!") },
+            GuideTab("Party & chat", "party", live = true, alert = { NetHub.news() }) { partyPage(a, friends, "I'm playing ${Store.cleanTitle(rom.nameWithoutExtension)} (${sys.label}). Join me!") },
             GuideTab("Game", "gamepad") { gameRows(this) },
             GuideTab("Share", "camera") { sharePage(a, { bottom?.picture }) { closeGuide() } },
-            GuideTab("Account", "person") {
+            GuideTab("Account", "person", live = true) {
+                accountPage(a, friends)
                 row(MenuItem("Controls", null, "remap") { showControls() })
                 row(MenuItem("${sys.label} settings", null, "gear") { showOptions() })
             },
@@ -551,6 +566,8 @@ class GameActivity : Activity() {
         override fun onReceive(c: Context, i: Intent) = shutdown()
     }
 
+    override fun onStart() { super.onStart(); if (::sys.isInitialized) friends.start() }
+
     override fun onResume() {
         super.onResume()
         resumed = true
@@ -566,6 +583,7 @@ class GameActivity : Activity() {
     }
 
     override fun onStop() {
+        if (::sys.isInitialized) friends.stop()
         syncBottom()   // give the bottom screen back to the frontend
         // Leaving normally is not a driver crash.
         if (!closing) Store.prefs(this).edit().putBoolean("driver_trial", false).commit()

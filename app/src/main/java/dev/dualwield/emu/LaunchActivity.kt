@@ -55,8 +55,11 @@ class LaunchActivity : Activity() {
     }
 
     companion object {
-        /** Call off the main thread: waits for a game that is still saving. [slot]: continue from this save, or 0. */
-        fun start(a: Activity, file: File, sys: Sys, slot: Int = 0) {
+        /**
+         * Call off the main thread: waits for a game that is still saving. [slot]: continue from this save, or 0.
+         * [session]: to play with others, "host" or the id of the invite. The game finds it in the extra `net_session`.
+         */
+        fun start(a: Activity, file: File, sys: Sys, slot: Int = 0, session: String? = null) {
             if (sys == Sys.PS2 && !Bios.prepare(a))
                 error("PS2 games need a BIOS dumped from your own console. Add it in DualWield > Settings.")
             val app = External.app(a, sys)
@@ -66,7 +69,7 @@ class LaunchActivity : Activity() {
                 if (!Switch.hasKeys(second) && file.extension.lowercase() !in setOf("nro", "nup", "nx")) error("${sys.label} games need the prod.keys dumped from your own console. Add them in DualWield > Settings.")
             }
             // The same game may still be waiting in the background.
-            if (app == null && slot == 0 && running(a) == file) { a.runOnUiThread { show(a) }; return }
+            if (app == null && slot == 0 && session == null && running(a) == file) { a.runOnUiThread { show(a) }; return }
             val other = if (app != null) External.intent(a, sys, file) else null
             stopRunning(a)
             Store.played(a, file)
@@ -76,7 +79,7 @@ class LaunchActivity : Activity() {
                 return
             }
             val i = Intent(a, GameActivity::class.java)
-                .putExtra("path", file.path).putExtra("system", sys.name).putExtra("slot", slot)
+                .putExtra("path", file.path).putExtra("system", sys.name).putExtra("slot", slot).putExtra("net_session", session)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             // The game always owns the main screen, even when launched from the bottom one.
             val opts = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()
