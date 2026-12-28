@@ -17,6 +17,7 @@ object SwitchSettings {
     const val BOOST = "dw_boost"
     const val SUSTAINED = "dw_sustained"
     const val UPDATES = "dw_updates"
+    const val PREPARE = "dw_prepare"
 
     val groups: List<Pair<String, List<SwitchOption>>> = listOf(
         "Picture" to listOf(
@@ -42,6 +43,7 @@ object SwitchSettings {
                 0 to "Off", 1 to "Medium", 2 to "High"),
             toggle("skip_cpu_inner_invalidation", "Skip cache checks", false, true, "Less work for the processor. Can cause glitches or crashes."),
             toggle("use_disk_shader_cache", "Keep shaders on storage", true, true, "Leave this on. Games stutter less the second time."),
+            toggle(PREPARE, "Prepare all shaders (test)", false, true, "Works once, at the next start of a game: builds likely shaders from its files, so some new places stutter less. It learns from what you played, so play a while first, and run it again later. Takes a few minutes and about 100 MB for each game. You can stop it at any time."),
             choice("use_vsync", "Vertical sync", 2, true, "Mailbox has less delay, if the driver supports it.", 2 to "On", 1 to "Mailbox", 0 to "Off", 3 to "Relaxed"),
             choice("frame_pacing_mode", "Frame pacing", 0, true, null, 0 to "Automatic", 1 to "30 fps", 2 to "60 fps", 3 to "90 fps", 4 to "120 fps"),
             toggle(BOOST, "Performance hints", true, true, "Asks Android to keep the emulator on fast cores while a game runs below full speed. Needs Android 12."),
@@ -91,6 +93,7 @@ object SwitchSettings {
     fun value(c: Context, o: SwitchOption) = Store.prefs(c).getString(name(o.key), null)?.takeIf { v -> o.values.any { it.first == v } } ?: o.standard
     fun value(c: Context, key: String) = value(c, all.first { it.key == key })
     fun on(c: Context, key: String) = value(c, key) == "true"
+    fun set(c: Context, key: String, v: String) = set(c, all.first { it.key == key }, v)
     private fun set(c: Context, o: SwitchOption, v: String) {
         Store.prefs(c).edit().putString(name(o.key), v).commit()
         Logs.add("Setting ${o.key} = $v")

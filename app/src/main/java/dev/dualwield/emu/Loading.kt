@@ -27,6 +27,9 @@ class Loading(c: Context, game: Store.Game) : FrameLayout(c) {
     }
     private var began = 0L
     private var first = 0
+    private var preparing = false
+    private var searched = false
+    private val stop = c.pill("Stop and play") {}.apply { gravity = Gravity.CENTER; visibility = View.GONE }
 
     init {
         val icon = ImageView(c).apply {
@@ -47,12 +50,37 @@ class Loading(c: Context, game: Store.Game) : FrameLayout(c) {
             addView(state, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(4) })
             addView(bar, LinearLayout.LayoutParams(-1, c.dp(14)).apply { topMargin = c.dp(10) })
             addView(detail, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(4) })
+            addView(stop, LinearLayout.LayoutParams(-2, -2).apply { topMargin = c.dp(14) })
         }
         val width = min(c.dp(320), c.resources.displayMetrics.widthPixels - c.dp(32))
         addView(panel, LayoutParams(width, -2, Gravity.CENTER))
     }
 
+    /** All shaders of the game follow after the saved ones. That takes long, so it can be stopped. */
+    fun prepare(onStop: () -> Unit) {
+        preparing = true
+        stop.visibility = View.VISIBLE
+        stop.setOnClickListener {
+            preparing = false
+            stop.visibility = View.GONE
+            state.text = "Saving"
+            detail.text = "The game starts in a moment"
+            bar.isIndeterminate = true
+            onStop()
+        }
+        stop.requestFocus()
+    }
+
     fun shaders(done: Int, total: Int) {
+        if (done == 0) began = 0L
+        if (preparing && total > 0 && done >= total && !searched) {
+            searched = true
+            state.text = "Looking for shaders"
+            detail.text = "Reading the game's files"
+            bar.isIndeterminate = true
+            return
+        }
+        if (searched && !preparing) return
         if (total <= 0) { state.text = "First start"; detail.text = "Shaders are saved as you play"; return }
         if (done >= total) { state.text = "Starting"; detail.text = "$total shaders ready"; bar.isIndeterminate = true; return }
         val now = SystemClock.elapsedRealtime()

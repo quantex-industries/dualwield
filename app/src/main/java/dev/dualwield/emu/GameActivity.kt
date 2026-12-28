@@ -52,6 +52,7 @@ class GameActivity : Activity() {
 
     /** From any thread. */
     fun loading(done: Int, total: Int) { ui.post { loading?.shaders(done, total) } }
+    fun preparing(stop: () -> Unit) { ui.post { loading?.prepare(stop) } }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)

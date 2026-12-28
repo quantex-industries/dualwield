@@ -16,9 +16,13 @@ Changed by DualWield, 2026-12-27:
 - Fewer buffer copies, exact buffer usage tracking for each submission, no empty submissions, no repeated
   copies between images that share memory.
 - Save the driver pipeline cache for each driver while playing, and keep the good part of a damaged shader cache.
+- Pass only state that has an effect to the driver, so that it builds fewer pipelines.
+- Skip shaders that cannot be translated; the error handler used to end the application.
+- Optional: build likely pipelines from the shader files of a game ahead of time (shader_finder.cpp). The layout
+  of the files is described in docs/nvn/SHADERS.md of SuperMarioWonderRecomp by BluetufieBugado (MIT).
 
 diff --git a/src/android/app/src/main/jni/native.cpp b/src/android/app/src/main/jni/native.cpp
-index abfc428..06d4681 100644
+index abfc428..b1ebac7 100644
 --- a/src/android/app/src/main/jni/native.cpp
 +++ b/src/android/app/src/main/jni/native.cpp
 @@ -180,6 +180,11 @@ void EmulationSession::InitializeGpuDriver(const std::string& hook_lib_dir,
@@ -33,6 +37,35 @@ index abfc428..06d4681 100644
      m_vulkan_library = std::make_shared<Common::DynamicLibrary>(handle);
  #endif
  }
+@@ -392,6 +397,28 @@ void EmulationSession::RunEmulation() {
+         LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0);
+         m_system.Renderer().ReadRasterizer()->LoadDiskResources(
+             m_system.GetApplicationProcessProgramID(), std::stop_token{}, LoadDiskCacheProgress);
++        m_system.Renderer().ReadRasterizer()->PrepareShaders(
++            [this]() -> FileSys::VirtualFile {
++                // The same files that the game sees, with its update
++                const u64 program_id = m_system.GetApplicationProcessProgramID();
++                auto& loader = m_system.GetAppLoader();
++                FileSys::VirtualFile romfs;
++                if (loader.ReadRomFS(romfs) != Loader::ResultStatus::Success || !romfs) {
++                    return nullptr;
++                }
++                if (!loader.IsRomFSUpdatable()) {
++                    return romfs;
++                }
++                FileSys::VirtualFile update;
++                void(loader.ReadUpdateRaw(update));
++                const auto nca = m_system.GetContentProvider().GetEntry(
++                    program_id, FileSys::ContentRecordType::Program);
++                const FileSys::PatchManager patches{
++                    program_id, m_system.GetFileSystemController(), m_system.GetContentProvider()};
++                return patches.PatchRomFS(nca.get(), romfs, FileSys::ContentRecordType::Program,
++                                          update);
++            },
++            LoadDiskCacheProgress);
+         LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0);
+     }
+ 
 diff --git a/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp b/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
 index 62a82dc..069ba52 100644
 --- a/src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
@@ -237,6 +270,27 @@ index dfacc06..a15065d 100644
  
      auto operator<=>(const TextureDescriptor&) const = default;
  };
+diff --git a/src/video_core/CMakeLists.txt b/src/video_core/CMakeLists.txt
+index be53b71..184a65d 100644
+--- a/src/video_core/CMakeLists.txt
++++ b/src/video_core/CMakeLists.txt
+@@ -214,6 +214,8 @@ add_library(video_core STATIC
+ 
+     shader_cache.cpp
+     shader_cache.h
++    shader_finder.cpp
++    shader_finder.h
+     shader_environment.cpp
+     shader_environment.h
+     shader_notify.cpp
+@@ -323,6 +325,7 @@ if (ENABLE_OPENGL)
+ endif()
+ 
+ target_link_libraries(video_core PUBLIC common core)
++target_link_libraries(video_core PRIVATE zstd::zstd)
+ target_link_libraries(video_core PUBLIC shader_recompiler stb bc_decoder gpu_logging)
+ if (ENABLE_OPENGL)
+     target_link_libraries(video_core PUBLIC glad)
 diff --git a/src/video_core/buffer_cache/buffer_cache.h b/src/video_core/buffer_cache/buffer_cache.h
 index b36dd46..4825b31 100644
 --- a/src/video_core/buffer_cache/buffer_cache.h
@@ -591,6 +645,29 @@ index 0000000..61a242e
 +    gl_Position = modelview_matrix * vec4(vertex.position, 0.0, 1.0);
 +    frag_tex_coord = vertex.tex_coord;
 +}
+diff --git a/src/video_core/rasterizer_interface.h b/src/video_core/rasterizer_interface.h
+index 481efbf..dccd916 100644
+--- a/src/video_core/rasterizer_interface.h
++++ b/src/video_core/rasterizer_interface.h
+@@ -8,6 +8,7 @@
+ #include <span>
+ #include <utility>
+ #include "common/common_types.h"
++#include "core/file_sys/vfs/vfs_types.h"
+ #include "common/polyfill_thread.h"
+ #include "common/settings.h"
+ #include "video_core/cache_types.h"
+@@ -162,6 +163,10 @@ public:
+     virtual void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
+                                    const DiskResourceLoadCallback& callback) {}
+ 
++    /// Builds shaders from the files of the game ahead of time, when the user asked for it
++    virtual void PrepareShaders(const std::function<FileSys::VirtualFile()>& open_romfs,
++                                const DiskResourceLoadCallback& callback) {}
++
+     virtual void InitializeChannel(Tegra::Control::ChannelState& channel) {}
+ 
+     virtual void BindChannel(Tegra::Control::ChannelState& channel) {}
 diff --git a/src/video_core/renderer_opengl/gl_shader_cache.cpp b/src/video_core/renderer_opengl/gl_shader_cache.cpp
 index deedf1a..77ef089 100644
 --- a/src/video_core/renderer_opengl/gl_shader_cache.cpp
@@ -617,6 +694,108 @@ index 789f4da..371bb8b 100644
      scheduler.Record([image, subresource_range](vk::CommandBuffer cmdbuf) {
          const VkImageMemoryBarrier barrier{
              .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+diff --git a/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp b/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp
+index c6aa28f..132de8f 100644
+--- a/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp
++++ b/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp
+@@ -196,6 +196,78 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
+     }
+ }
+ 
++void FixedPipelineState::ClearUnusedVertexState(u32 used_inputs) noexcept {
++    if (dynamic_vertex_input) {
++        for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
++            if ((used_inputs >> index & 1) == 0) {
++                attribute_types &= ~(u64{3} << (index * 2));
++            }
++        }
++        return;
++    }
++    u32 used_buffers = 0;
++    for (size_t index = 0; index < attributes.size(); ++index) {
++        auto& attribute = attributes[index];
++        if ((used_inputs >> index & 1) == 0 || !attribute.enabled) {
++            attribute.raw = 0;
++        } else {
++            used_buffers |= 1U << attribute.buffer.Value();
++        }
++    }
++    enabled_divisors = 0;
++    for (size_t index = 0; index < Maxwell::NumVertexArrays; ++index) {
++        if ((used_buffers >> index & 1) == 0) {
++            binding_divisors[index] = 0;
++            vertex_strides[index] = 0;
++        }
++        enabled_divisors |= u64{binding_divisors[index] != 0} << index;
++    }
++}
++
++void FixedPipelineState::ClearUnusedPassState() noexcept {
++    tessellation_primitive.Assign(0);
++    tessellation_spacing.Assign(0);
++    tessellation_clockwise.Assign(0);
++    patch_control_points_minus_one.Assign(0);
++    app_stage.Assign(Tegra::Engines::Maxwell3D::EngineHint::None);
++    if (!depth_enabled) {
++        depth_format.Assign(0);
++    }
++    depth_bounds_min = 0;
++    depth_bounds_max = 0;
++    if (topology != Maxwell::PrimitiveTopology::Points) {
++        point_size = 0;
++    }
++    if (UnpackPolygonMode(polygon_mode) == Maxwell::PolygonMode::Fill &&
++        topology != Maxwell::PrimitiveTopology::Lines &&
++        topology != Maxwell::PrimitiveTopology::LineLoop &&
++        topology != Maxwell::PrimitiveTopology::LineStrip) {
++        line_stipple_factor = 0;
++        line_stipple_pattern = 0;
++        dynamic_state.line_stipple_enable.Assign(0);
++        smooth_lines.Assign(0);
++    }
++    if (!dynamic_state.cull_enable) {
++        dynamic_state.cull_face.Assign(0);
++    }
++    if (!dynamic_state.logic_op_enable) {
++        dynamic_state.logic_op.Assign(0);
++    }
++    if (!dynamic_state.stencil_enable) {
++        dynamic_state.raw2 &= 0xff000000U;
++    }
++    if (!dynamic_state.depth_test_enable) {
++        dynamic_state.depth_test_func.Assign(0);
++    }
++    for (size_t index = 0; index < attachments.size(); ++index) {
++        if (color_formats[index] == 0) {
++            attachments[index].raw = 0;
++        } else if (!attachments[index].enable) {
++            attachments[index].raw &= 0xf;
++        }
++    }
++}
++
+ void FixedPipelineState::BlendingAttachment::Refresh(const Maxwell& regs, size_t index) {
+     const auto& mask = regs.color_mask[regs.color_mask_common ? 0 : index];
+ 
+diff --git a/src/video_core/renderer_vulkan/fixed_pipeline_state.h b/src/video_core/renderer_vulkan/fixed_pipeline_state.h
+index 44157d6..e802a07 100644
+--- a/src/video_core/renderer_vulkan/fixed_pipeline_state.h
++++ b/src/video_core/renderer_vulkan/fixed_pipeline_state.h
+@@ -254,6 +254,14 @@ struct FixedPipelineState {
+ 
+     void Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFeatures& features);
+ 
++    /// Clears vertex state that a vertex shader with these generic inputs does not use
++    void ClearUnusedVertexState(u32 used_inputs) noexcept;
++
++    /// Clears other state that has no effect, such as the stencil operations without a stencil test.
++    /// Registers often keep values from earlier draws. Only valid without
++    /// tessellation and geometry shaders.
++    void ClearUnusedPassState() noexcept;
++
+     size_t Hash() const noexcept;
+ 
+     bool operator==(const FixedPipelineState& rhs) const noexcept;
 diff --git a/src/video_core/renderer_vulkan/maxwell_to_vk.cpp b/src/video_core/renderer_vulkan/maxwell_to_vk.cpp
 index 930f06d..40022bb 100644
 --- a/src/video_core/renderer_vulkan/maxwell_to_vk.cpp
@@ -1054,7 +1233,7 @@ index b73fcd1..2ce7ed8 100644
      u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();
  };
 diff --git a/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
-index 43fbefe..8daa668 100644
+index 43fbefe..6dac660 100644
 --- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 +++ b/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 @@ -269,6 +269,18 @@ GraphicsPipeline::GraphicsPipeline(
@@ -1129,6 +1308,242 @@ index 43fbefe..8daa668 100644
      if (!is_built.load(std::memory_order::relaxed)) {
          // Wait for the pipeline to be built
          scheduler.Record([this](vk::CommandBuffer) {
+@@ -579,36 +629,53 @@ void GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
+ }
+ 
+ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
++    // Leftovers of earlier draws would make the driver build the same pipeline again
++    FixedPipelineState state = key.state;
++    u32 used_inputs = 0;
++    for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
++        used_inputs |= u32{stage_infos[0].loads.Generic(index)} << index;
++    }
++    state.ClearUnusedVertexState(used_inputs);
++    if (!spv_modules[1] && !spv_modules[2] && !spv_modules[3]) {
++        state.ClearUnusedPassState();
++    }
++    u32 used_buffers = 0;
++    for (const auto& attribute : state.attributes) {
++        used_buffers |= attribute.enabled ? 1U << attribute.buffer.Value() : 0;
++    }
+     FixedPipelineState::DynamicState dynamic{};
+-    if (!key.state.extended_dynamic_state) {
+-        dynamic = key.state.dynamic_state;
++    if (!state.extended_dynamic_state) {
++        dynamic = state.dynamic_state;
+     } else {
+-        dynamic.raw1 = key.state.dynamic_state.raw1;
++        dynamic.raw1 = state.dynamic_state.raw1;
+     }
+     static_vector<VkVertexInputBindingDescription, 32> vertex_bindings;
+     static_vector<VkVertexInputBindingDivisorDescriptionEXT, 32> vertex_binding_divisors;
+     static_vector<VkVertexInputAttributeDescription, 32> vertex_attributes;
+-    if (!key.state.dynamic_vertex_input) {
++    if (!state.dynamic_vertex_input) {
+         const size_t num_vertex_arrays = (std::min)(
+             Maxwell::NumVertexArrays, static_cast<size_t>(device.GetMaxVertexInputBindings()));
+         for (size_t index = 0; index < num_vertex_arrays; ++index) {
+-            const bool instanced = key.state.binding_divisors[index] != 0;
++            if ((used_buffers >> index & 1) == 0) {
++                continue;
++            }
++            const bool instanced = state.binding_divisors[index] != 0;
+             const auto rate =
+                 instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX;
+             vertex_bindings.push_back({
+                 .binding = static_cast<u32>(index),
+-                .stride = key.state.vertex_strides[index],
++                .stride = state.vertex_strides[index],
+                 .inputRate = rate,
+             });
+             if (instanced) {
+                 vertex_binding_divisors.push_back({
+                     .binding = static_cast<u32>(index),
+-                    .divisor = key.state.binding_divisors[index],
++                    .divisor = state.binding_divisors[index],
+                 });
+             }
+         }
+-        for (size_t index = 0; index < key.state.attributes.size(); ++index) {
+-            const auto& attribute = key.state.attributes[index];
++        for (size_t index = 0; index < state.attributes.size(); ++index) {
++            const auto& attribute = state.attributes[index];
+             if (!attribute.enabled || !stage_infos[0].loads.Generic(index)) {
+                 continue;
+             }
+@@ -641,7 +708,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+         vertex_input_ci.pNext = &input_divisor_ci;
+     }
+     const bool has_tess_stages = spv_modules[1] || spv_modules[2];
+-    auto input_assembly_topology = MaxwellToVK::PrimitiveTopology(device, key.state.topology);
++    auto input_assembly_topology = MaxwellToVK::PrimitiveTopology(device, state.topology);
+     if (input_assembly_topology == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST) {
+         if (!has_tess_stages) {
+             LOG_WARNING(Render_Vulkan, "Patch topology used without tessellation, using points");
+@@ -677,10 +744,10 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO,
+         .pNext = nullptr,
+         .flags = 0,
+-        .patchControlPoints = key.state.patch_control_points_minus_one.Value() + 1,
++        .patchControlPoints = state.patch_control_points_minus_one.Value() + 1,
+     };
+     std::array<VkViewportSwizzleNV, Maxwell::NumViewports> swizzles;
+-    std::ranges::transform(key.state.viewport_swizzles, swizzles.begin(), UnpackViewportSwizzle);
++    std::ranges::transform(state.viewport_swizzles, swizzles.begin(), UnpackViewportSwizzle);
+     VkPipelineViewportSwizzleStateCreateInfoNV swizzle_ci{
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_SWIZZLE_STATE_CREATE_INFO_NV,
+         .pNext = nullptr,
+@@ -691,7 +758,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+     VkPipelineViewportDepthClipControlCreateInfoEXT ndc_info{
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT,
+         .pNext = nullptr,
+-        .negativeOneToOne = key.state.ndc_minus_one_to_one.Value() != 0 ? VK_TRUE : VK_FALSE,
++        .negativeOneToOne = state.ndc_minus_one_to_one.Value() != 0 ? VK_TRUE : VK_FALSE,
+     };
+     const u32 num_viewports = std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
+     VkPipelineViewportStateCreateInfo viewport_ci{
+@@ -718,7 +785,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+         .rasterizerDiscardEnable =
+         static_cast<VkBool32>(dynamic.rasterize_enable == 0 ? VK_TRUE : VK_FALSE),
+         .polygonMode =
+-        MaxwellToVK::PolygonMode(FixedPipelineState::UnpackPolygonMode(key.state.polygon_mode)),
++        MaxwellToVK::PolygonMode(FixedPipelineState::UnpackPolygonMode(state.polygon_mode)),
+         .cullMode = static_cast<VkCullModeFlags>(
+             dynamic.cull_enable ? MaxwellToVK::CullFace(dynamic.CullFace()) : VK_CULL_MODE_NONE),
+         .frontFace = MaxwellToVK::FrontFace(dynamic.FrontFace()),
+@@ -736,26 +803,26 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+     VkPipelineRasterizationLineStateCreateInfoEXT line_state{
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT,
+         .pNext = nullptr,
+-        .lineRasterizationMode = key.state.smooth_lines != 0 && smooth_lines_supported
++        .lineRasterizationMode = state.smooth_lines != 0 && smooth_lines_supported
+                                      ? VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_EXT
+                                      : VK_LINE_RASTERIZATION_MODE_RECTANGULAR_EXT,
+         .stippledLineEnable =
+             (dynamic.line_stipple_enable && stippled_lines_supported) ? VK_TRUE : VK_FALSE,
+-        .lineStippleFactor = key.state.line_stipple_factor,
+-        .lineStipplePattern = static_cast<uint16_t>(key.state.line_stipple_pattern),
++        .lineStippleFactor = state.line_stipple_factor,
++        .lineStipplePattern = static_cast<uint16_t>(state.line_stipple_pattern),
+     };
+     VkPipelineRasterizationConservativeStateCreateInfoEXT conservative_raster{
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_CONSERVATIVE_STATE_CREATE_INFO_EXT,
+         .pNext = nullptr,
+         .flags = 0,
+-        .conservativeRasterizationMode = key.state.conservative_raster_enable != 0
++        .conservativeRasterizationMode = state.conservative_raster_enable != 0
+                                              ? VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT
+                                              : VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT,
+         .extraPrimitiveOverestimationSize = 0.0f,
+     };
+     const bool supports_provoking_first_mode = device.SupportsProvokingVertexFirstMode();
+     const bool supports_provoking_last_mode = device.SupportsProvokingVertexLastMode();
+-    const bool requested_provoking_last_mode = key.state.provoking_vertex_last != 0;
++    const bool requested_provoking_last_mode = state.provoking_vertex_last != 0;
+     const VkProvokingVertexModeEXT provoking_vertex_mode =
+         requested_provoking_last_mode
+             ? (supports_provoking_last_mode ? VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT
+@@ -784,14 +851,14 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+         .pNext = nullptr,
+         .flags = 0,
+-        .rasterizationSamples = MaxwellToVK::MsaaMode(key.state.msaa_mode),
++        .rasterizationSamples = MaxwellToVK::MsaaMode(state.msaa_mode),
+         .sampleShadingEnable = Settings::values.sample_shading.GetValue() > 0 ? VK_TRUE : VK_FALSE,
+         .minSampleShading = f32(Settings::values.sample_shading.GetValue()) / 100.0f,
+         .pSampleMask = nullptr,
+         .alphaToCoverageEnable =
+-            supports_alpha_output && key.state.alpha_to_coverage_enabled != 0 ? VK_TRUE : VK_FALSE,
++            supports_alpha_output && state.alpha_to_coverage_enabled != 0 ? VK_TRUE : VK_FALSE,
+         .alphaToOneEnable = supports_alpha_output && alpha_to_one_supported &&
+-                           key.state.alpha_to_one_enabled != 0 ? VK_TRUE : VK_FALSE,
++                           state.alpha_to_one_enabled != 0 ? VK_TRUE : VK_FALSE,
+     };
+     const VkPipelineDepthStencilStateCreateInfo depth_stencil_ci{
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+@@ -806,14 +873,14 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+         .stencilTestEnable = dynamic.stencil_enable,
+         .front = GetStencilFaceState(dynamic.front),
+         .back = GetStencilFaceState(dynamic.back),
+-        .minDepthBounds = f32(key.state.depth_bounds_min),
+-        .maxDepthBounds = f32(key.state.depth_bounds_max),
++        .minDepthBounds = f32(state.depth_bounds_min),
++        .maxDepthBounds = f32(state.depth_bounds_max),
+     };
+     if (dynamic.depth_bounds_enable && !device.IsDepthBoundsSupported()) {
+         LOG_WARNING(Render_Vulkan, "Depth bounds is enabled but not supported");
+     }
+     static_vector<VkPipelineColorBlendAttachmentState, Maxwell::NumRenderTargets> cb_attachments;
+-    const size_t num_attachments{NumAttachments(key.state)};
++    const size_t num_attachments{NumAttachments(state)};
+     for (size_t index = 0; index < num_attachments; ++index) {
+         static constexpr std::array mask_table{
+             VK_COLOR_COMPONENT_R_BIT,
+@@ -821,7 +888,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+             VK_COLOR_COMPONENT_B_BIT,
+             VK_COLOR_COMPONENT_A_BIT,
+         };
+-        const auto& blend{key.state.attachments[index]};
++        const auto& blend{state.attachments[index]};
+         const std::array mask{blend.Mask()};
+         VkColorComponentFlags write_mask{};
+         for (size_t i = 0; i < mask_table.size(); ++i) {
+@@ -855,7 +922,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+         VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+         VK_DYNAMIC_STATE_LINE_WIDTH,
+     };
+-    if (key.state.extended_dynamic_state) {
++    if (state.extended_dynamic_state) {
+         static constexpr std::array extended{
+             VK_DYNAMIC_STATE_CULL_MODE_EXT,
+             VK_DYNAMIC_STATE_FRONT_FACE_EXT,
+@@ -870,19 +937,19 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+ 
+         // VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT is part of EDS1
+         // Only use it if VIDS is not active (VIDS replaces it with full vertex input control)
+-        if (!key.state.dynamic_vertex_input) {
++        if (!state.dynamic_vertex_input) {
+             dynamic_states.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT);
+         }
+     }
+ 
+     // VK_DYNAMIC_STATE_VERTEX_INPUT_EXT (VIDS) - Independent from EDS
+     // Provides full dynamic vertex input control, replaces VERTEX_INPUT_BINDING_STRIDE
+-    if (key.state.dynamic_vertex_input) {
++    if (state.dynamic_vertex_input) {
+         dynamic_states.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_EXT);
+     }
+ 
+     // EDS2 - Core (3 states)
+-    if (key.state.extended_dynamic_state_2) {
++    if (state.extended_dynamic_state_2) {
+         static constexpr std::array extended2{
+             VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE_EXT,
+             VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE_EXT,
+@@ -892,12 +959,12 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+     }
+ 
+     // EDS2 - LogicOp (granular)
+-    if (key.state.extended_dynamic_state_2_logic_op) {
++    if (state.extended_dynamic_state_2_logic_op) {
+         dynamic_states.push_back(VK_DYNAMIC_STATE_LOGIC_OP_EXT);
+     }
+ 
+     // EDS3 - Blending (composite: 3 states)
+-    if (key.state.extended_dynamic_state_3_blend) {
++    if (state.extended_dynamic_state_3_blend) {
+         static constexpr std::array extended3{
+             VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT,
+             VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT,
+@@ -907,7 +974,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
+     }
+ 
+     // EDS3 - Enables (composite: per-feature)
+-    if (key.state.extended_dynamic_state_3_enables) {
++    if (state.extended_dynamic_state_3_enables) {
+         if (device.SupportsDynamicState3DepthClampEnable()) {
+             dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT);
+         }
 diff --git a/src/video_core/renderer_vulkan/vk_graphics_pipeline.h b/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
 index 1a41e50..3a04ff8 100644
 --- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
@@ -1164,10 +1579,30 @@ index 1a41e50..3a04ff8 100644
      vk::DescriptorSetLayout descriptor_set_layout;
      DescriptorAllocator descriptor_allocator;
 diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
-index d0f9809..2b9da0e 100644
+index d0f9809..0c7dd19 100644
 --- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 +++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
-@@ -62,7 +62,7 @@ using VideoCommon::FileEnvironment;
+@@ -5,6 +5,11 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <map>
++#include <optional>
++#include <set>
+ #include <cstddef>
+ #include <fstream>
+ #include <iostream>
+@@ -39,6 +44,7 @@
+ #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+ #include "video_core/shader_cache.h"
+ #include "video_core/shader_environment.h"
++#include "video_core/shader_finder.h"
+ #include "video_core/shader_notify.h"
+ #include "video_core/surface.h"
+ #include "video_core/vulkan_common/vulkan_device.h"
+@@ -62,7 +68,7 @@ using VideoCommon::FileEnvironment;
  using VideoCommon::GenericEnvironment;
  using VideoCommon::GraphicsEnvironment;
  
@@ -1176,7 +1611,60 @@ index d0f9809..2b9da0e 100644
  constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
  
  template <typename Container>
-@@ -427,7 +427,11 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
+@@ -325,6 +331,52 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
+     return info;
+ }
+ 
++std::array<u32, 4> GenericInputs(const Shader::ProgramHeader& sph) {
++    std::array<u32, 4> result;
++    std::memcpy(result.data(), reinterpret_cast<const u8*>(&sph) + 0x18, sizeof(result));
++    return result;
++}
++
++u32 UsedInputs(const Shader::ProgramHeader& sph) {
++    const auto inputs{GenericInputs(sph)};
++    u32 result = 0;
++    for (u32 index = 0; index < 32; ++index) {
++        result |= u32{(inputs[index / 8] >> (index % 8 * 4) & 0xf) != 0} << index;
++    }
++    return result;
++}
++
++/// Generic inputs and the colour outputs of a fragment shader
++std::array<u32, 6> FragmentInterface(const Shader::ProgramHeader& sph) {
++    std::array<u32, 6> result;
++    std::memcpy(result.data(), reinterpret_cast<const u8*>(&sph) + 0x18, 16);
++    std::memcpy(result.data() + 4, reinterpret_cast<const u8*>(&sph) + 0x48, 8);
++    return result;
++}
++
++bool HasOnlyVertexAndFragment(const GraphicsPipelineCacheKey& key) {
++    const auto& hashes = key.unique_hashes;
++    return hashes[0] == 0 && hashes[1] != 0 && hashes[2] == 0 && hashes[3] == 0 && hashes[4] == 0;
++}
++
++GraphicsPipelineCacheKey WithoutUnusedState(const GraphicsPipelineCacheKey& key, u32 used_inputs) {
++    GraphicsPipelineCacheKey result;
++    std::memcpy(&result, &key, sizeof(result));
++    if (!result.state.xfb_enabled) {
++        std::memset(&result.state.xfb_state, 0, sizeof(result.state.xfb_state));
++    }
++    result.state.ClearUnusedVertexState(used_inputs);
++    result.state.ClearUnusedPassState();
++    return result;
++}
++
++void CopyVertexState(FixedPipelineState& dst, const FixedPipelineState& src) {
++    dst.attribute_types = src.attribute_types;
++    dst.attributes = src.attributes;
++    dst.binding_divisors = src.binding_divisors;
++    dst.vertex_strides = src.vertex_strides;
++}
++
+ size_t GetTotalPipelineWorkers() {
+     const size_t max_core_threads =
+         std::max<size_t>(static_cast<size_t>(std::thread::hardware_concurrency()), 2ULL) - 1ULL;
+@@ -427,7 +479,11 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
                                         driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
                                         driver_id == VK_DRIVER_ID_MESA_RADV ||
                                         driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS ||
@@ -1189,7 +1677,7 @@ index d0f9809..2b9da0e 100644
  
          .has_broken_spirv_clamp = driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS,
          .has_broken_spirv_position_input = driver_id == false,
-@@ -515,6 +519,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
+@@ -515,6 +571,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
  
  PipelineCache::~PipelineCache() {
      if (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty()) {
@@ -1197,9 +1685,12 @@ index d0f9809..2b9da0e 100644
          SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                       CACHE_VERSION);
      }
-@@ -573,7 +578,15 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+@@ -572,8 +629,23 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+     }
      pipeline_cache_filename = base_dir / "vulkan.bin";
  
++    prepare_filename = base_dir / "prepare";
++    const bool wants_preparation = Common::FS::Exists(prepare_filename);
      if (use_vulkan_pipeline_cache) {
 -        vulkan_pipeline_cache_filename = base_dir / "vulkan_pipelines.bin";
 +        // One file for each driver, so that trying another driver does not discard finished work.
@@ -1210,11 +1701,16 @@ index d0f9809..2b9da0e 100644
 +        }
 +        vulkan_pipeline_cache_filename =
 +            base_dir / fmt::format("vulkan_pipelines_{}.bin", driver_uuid);
++        prepared_filename = base_dir / fmt::format("prepared_{}.bin", driver_uuid);
++        std::ifstream prepared_file(prepared_filename, std::ios::binary);
++        for (u64 hash; prepared_file.read(reinterpret_cast<char*>(&hash), sizeof(hash));) {
++            prepared.insert(hash);
++        }
 +        last_vulkan_pipeline_cache_save = std::chrono::steady_clock::now();
          vulkan_pipeline_cache =
              LoadVulkanPipelineCache(vulkan_pipeline_cache_filename, CACHE_VERSION);
      }
-@@ -596,7 +609,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+@@ -596,7 +668,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
          workers.QueueWork([this, key, env_ = std::move(env), &state, &callback]() mutable {
              ShaderPools pools;
              auto pipeline{CreateComputePipeline(pools, key, env_, state.statistics.get(), false)};
@@ -1223,7 +1719,7 @@ index d0f9809..2b9da0e 100644
              if (pipeline) {
                  compute_cache.emplace(key, std::move(pipeline));
              }
-@@ -604,6 +617,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+@@ -604,6 +676,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
              if (state.has_loaded) {
                  callback(VideoCore::LoadCallbackStage::Build, state.built, state.total);
              }
@@ -1232,7 +1728,18 @@ index d0f9809..2b9da0e 100644
          });
          ++state.total;
      }};
-@@ -645,7 +660,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+@@ -636,6 +710,10 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+             return;
+         }
+ 
++        if (wants_preparation && HasOnlyVertexAndFragment(key)) {
++            Learn(key, &envs[0], envs.size() == 2 ? &envs[1] : nullptr);
++        }
++
+         workers.QueueWork([this, key, envs_ = std::move(envs), &state, &callback]() mutable {
+             ShaderPools pools;
+             boost::container::static_vector<Shader::Environment*, 5> env_ptrs;
+@@ -645,7 +723,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
              auto pipeline{CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs),
                                                   state.statistics.get(), false)};
  
@@ -1241,7 +1748,7 @@ index d0f9809..2b9da0e 100644
              if (pipeline) {
                  graphics_cache.emplace(key, std::move(pipeline));
              }
-@@ -653,6 +668,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+@@ -653,6 +731,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
              if (state.has_loaded) {
                  callback(VideoCore::LoadCallbackStage::Build, state.built, state.total);
              }
@@ -1250,7 +1757,7 @@ index d0f9809..2b9da0e 100644
          });
          ++state.total;
      }};
-@@ -669,6 +686,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+@@ -669,6 +749,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
      workers.WaitForRequests(stop_loading);
  
      if (use_vulkan_pipeline_cache) {
@@ -1258,7 +1765,327 @@ index d0f9809..2b9da0e 100644
          SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                       CACHE_VERSION);
      }
-@@ -843,6 +861,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
+@@ -678,6 +759,288 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+     }
+ }
+ 
++void PipelineCache::Learn(const GraphicsPipelineCacheKey& key, const Shader::Environment* vertex,
++                          const Shader::Environment* fragment) {
++    if (key.state.xfb_enabled) {
++        return;
++    }
++    LearnedPipeline entry{};
++    entry.inputs = GenericInputs(vertex->SPH());
++    if (fragment) {
++        entry.outputs = FragmentInterface(fragment->SPH());
++    }
++    entry.key = WithoutUnusedState(key, UsedInputs(vertex->SPH()));
++    learned.push_back(entry);
++}
++
++void PipelineCache::PrepareShaders(const std::function<FileSys::VirtualFile()>& open_romfs,
++                                   const VideoCore::DiskResourceLoadCallback& callback) {
++    // Each one takes about 13 KiB on storage. The most likely ones come first. The total leaves
++    // room for another run, which knows more after the user has played on.
++    static constexpr size_t MAX_PIPELINES_PER_RUN = 8000;
++    static constexpr size_t MAX_PIPELINES = 12000;
++    static constexpr size_t MAX_STATES = 4;
++    static constexpr size_t MIN_LEARNED = 100;
++
++    const auto is_stopped{[this] { return !Common::FS::Exists(prepare_filename); }};
++    if (prepare_filename.empty() || !use_vulkan_pipeline_cache || is_stopped()) {
++        return;
++    }
++    const auto finish{[this] {
++        void(Common::FS::RemoveFile(prepare_filename));
++        learned = {};
++    }};
++    if (learned.size() < MIN_LEARNED) {
++        LOG_WARNING(Render_Vulkan, "Prepare: only {} pipelines to learn from", learned.size());
++        finish();
++        return;
++    }
++    const auto start_time{std::chrono::steady_clock::now()};
++    const auto pairs{VideoCommon::FindShaderPrograms(open_romfs(), is_stopped, [](size_t, size_t) {})};
++    LOG_INFO(Render_Vulkan, "Prepare: {} pairs after {} ms", pairs.size(),
++             std::chrono::duration_cast<std::chrono::milliseconds>(
++                 std::chrono::steady_clock::now() - start_time)
++                 .count());
++
++    // Learn which vertex layouts go with a vertex shader, and which other state with a fragment
++    // shader. Prefer the same shader, then a similar one from the same file, then any similar one.
++    struct Choices {
++        ankerl::unordered_dense::map<u64, u32> counts;  // By number of the state
++        u32 total{};
++    };
++    using Table = ankerl::unordered_dense::map<u64, Choices>;
++    const auto hash_of{[](const auto&... values) {
++        u64 hash = 0;
++        ((hash = Common::CityHash64WithSeed(reinterpret_cast<const char*>(&values), sizeof(values),
++                                            hash)),
++         ...);
++        return hash;
++    }};
++    std::map<std::pair<u64, u64>, u32> container_of;
++    ankerl::unordered_dense::map<u32, std::pair<u32, u32>> use_of_container;  // Known, all
++    for (const auto& pair : pairs) {
++        container_of.emplace(std::pair{pair.vertex->hash, pair.fragment ? pair.fragment->hash : 0},
++                             pair.container);
++        ++use_of_container[pair.container].second;
++    }
++    std::array<Table, 3> vertex_tables;
++    std::array<Table, 3> pass_tables;
++    std::vector<FixedPipelineState> vertex_states;
++    std::vector<FixedPipelineState> pass_states;
++    ankerl::unordered_dense::map<u64, u64> vertex_ids;
++    ankerl::unordered_dense::map<u64, u64> pass_ids;
++    const auto vertex_keys{[&](u64 hash, const std::array<u32, 4>& inputs, u32 container) {
++        return std::array{hash_of(hash), hash_of(container, inputs), hash_of(inputs)};
++    }};
++    const auto pass_keys{[&](u64 hash, const std::array<u32, 6>& outputs, u32 container) {
++        const std::array targets{outputs[4], outputs[5]};
++        return std::array{hash_of(hash), hash_of(container, outputs), hash_of(container, targets)};
++    }};
++    const auto id_of{[](auto& ids, auto& states, const FixedPipelineState& state) {
++        const u64 hash = Common::CityHash64(reinterpret_cast<const char*>(&state), sizeof(state));
++        const auto [it, is_new] = ids.try_emplace(hash, states.size());
++        if (is_new) {
++            states.push_back(state);
++        }
++        return it->second;
++    }};
++    ankerl::unordered_dense::set<u64> done;
++    std::set<std::pair<u64, u64>> known_pairs;
++    for (const LearnedPipeline& entry : learned) {
++        if (!done.insert(entry.key.Hash()).second) {
++            continue;
++        }
++        const u64 vertex_hash = entry.key.unique_hashes[1];
++        const u64 fragment_hash = entry.key.unique_hashes[5];
++        const auto it = container_of.find({vertex_hash, fragment_hash});
++        const u32 container = it != container_of.end() ? it->second : ~0U;
++        if (known_pairs.emplace(vertex_hash, fragment_hash).second && it != container_of.end()) {
++            ++use_of_container[container].first;
++        }
++        // Split the state in two halves
++        FixedPipelineState vertex_state;
++        std::memset(&vertex_state, 0, sizeof(vertex_state));
++        CopyVertexState(vertex_state, entry.key.state);
++        FixedPipelineState pass_state = entry.key.state;
++        FixedPipelineState empty;
++        std::memset(&empty, 0, sizeof(empty));
++        CopyVertexState(pass_state, empty);
++        const u64 vertex_id = id_of(vertex_ids, vertex_states, vertex_state);
++        const u64 pass_id = id_of(pass_ids, pass_states, pass_state);
++        const auto add{[](std::array<Table, 3>& tables, const std::array<u64, 3>& keys, u64 id) {
++            for (size_t index = 0; index < tables.size(); ++index) {
++                auto& choices = tables[index][keys[index]];
++                ++choices.counts[id];
++                ++choices.total;
++            }
++        }};
++        add(vertex_tables, vertex_keys(vertex_hash, entry.inputs, container), vertex_id);
++        add(pass_tables, pass_keys(fragment_hash, entry.outputs, container), pass_id);
++    }
++    size_t found_pairs = 0;
++    for (const auto& pair : known_pairs) {
++        found_pairs += container_of.contains(pair);
++    }
++    LOG_INFO(Render_Vulkan,
++             "Prepare: learned {} pipelines of {} saved, {} of {} pairs are in the game's files",
++             done.size(), learned.size(), found_pairs, known_pairs.size());
++
++    using Ranking = std::vector<std::pair<double, u64>>;
++    const auto rank{[](const std::array<Table, 3>& tables, const std::array<u64, 3>& keys) {
++        static constexpr std::array WEIGHTS{100.0, 10.0, 1.0};
++        std::map<u64, double> scores;
++        double total = 0;
++        for (size_t index = 0; index < tables.size(); ++index) {
++            const auto it = tables[index].find(keys[index]);
++            if (it == tables[index].end()) {
++                continue;
++            }
++            for (const auto& [id, count] : it->second.counts) {
++                scores[id] += WEIGHTS[index] * count / it->second.total;
++            }
++            total += WEIGHTS[index];
++        }
++        Ranking ranking;
++        for (const auto& [id, score] : scores) {
++            ranking.emplace_back(score / total, id);
++        }
++        std::ranges::sort(ranking, std::greater{});
++        ranking.resize(std::min<size_t>(ranking.size(), 8));
++        return ranking;
++    }};
++    struct Candidate {
++        double score;
++        const VideoCommon::FoundPair* pair;
++        u32 vertex_state;
++        u32 pass_state;
++    };
++    std::vector<Candidate> candidates;
++    for (const auto& pair : pairs) {
++        const auto& sph = *reinterpret_cast<const Shader::ProgramHeader*>(pair.vertex->code.data());
++        std::array<u32, 6> outputs{};
++        if (pair.fragment) {
++            outputs = FragmentInterface(
++                *reinterpret_cast<const Shader::ProgramHeader*>(pair.fragment->code.data()));
++        }
++        const u64 fragment_hash = pair.fragment ? pair.fragment->hash : 0;
++        const auto vertex_ranking{
++            rank(vertex_tables, vertex_keys(pair.vertex->hash, GenericInputs(sph), pair.container))};
++        const auto pass_ranking{
++            rank(pass_tables, pass_keys(fragment_hash, outputs, pair.container))};
++        const auto [known, all] = use_of_container[pair.container];
++        const double weight = (known + 0.1) / (all + 1.0);
++        std::vector<Candidate> best;
++        for (const auto& [vertex_score, vertex_id] : vertex_ranking) {
++            for (const auto& [pass_score, pass_id] : pass_ranking) {
++                best.push_back({weight * vertex_score * pass_score, &pair,
++                                static_cast<u32>(vertex_id), static_cast<u32>(pass_id)});
++            }
++        }
++        std::ranges::sort(best, std::greater{}, &Candidate::score);
++        best.resize(std::min(best.size(), MAX_STATES));
++        candidates.insert(candidates.end(), best.begin(), best.end());
++    }
++    std::ranges::stable_sort(candidates, std::greater{}, &Candidate::score);
++
++    struct {
++        std::mutex mutex;
++        size_t total{};
++        size_t built{};
++        size_t failed{};
++        std::vector<u64> hashes;
++        std::atomic<bool> is_stopped{};
++    } state;
++    const auto save{[&] {
++        // The driver's cache first: a hash in the list means that the pipeline is in there
++        std::vector<u64> hashes;
++        {
++            std::scoped_lock lock{state.mutex};
++            hashes.swap(state.hashes);
++        }
++        {
++            std::scoped_lock save_lock{vulkan_pipeline_cache_save_mutex};
++            SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
++                                         CACHE_VERSION);
++        }
++        std::ofstream file(prepared_filename, std::ios::binary | std::ios::app);
++        file.write(reinterpret_cast<const char*>(hashes.data()),
++                   static_cast<std::streamsize>(hashes.size() * sizeof(u64)));
++        prepared.insert(hashes.begin(), hashes.end());
++    }};
++    std::vector<std::pair<GraphicsPipelineCacheKey, const VideoCommon::FoundPair*>> work;
++    const size_t already_prepared = prepared.size();
++    for (const Candidate& candidate : candidates) {
++        if (work.size() >= MAX_PIPELINES_PER_RUN ||
++            work.size() + already_prepared >= MAX_PIPELINES) {
++            break;
++        }
++        GraphicsPipelineCacheKey key;
++        std::memset(&key, 0, sizeof(key));
++        key.state = pass_states[candidate.pass_state];
++        CopyVertexState(key.state, vertex_states[candidate.vertex_state]);
++        key.unique_hashes[1] = candidate.pair->vertex->hash;
++        key.unique_hashes[5] = candidate.pair->fragment ? candidate.pair->fragment->hash : 0;
++        const u64 hash = key.Hash();
++        if (!prepared.contains(hash) && done.insert(hash).second) {
++            work.emplace_back(key, candidate.pair);
++        }
++    }
++    learned = {};
++    state.total = work.size();
++    LOG_INFO(Render_Vulkan, "Prepare: {} candidates, building {}, {} were done before",
++             candidates.size(), work.size(), already_prepared);
++    if (work.empty()) {
++        finish();
++        return;
++    }
++    callback(VideoCore::LoadCallbackStage::Build, 0, state.total);
++    const auto build_time{std::chrono::steady_clock::now()};
++    static constexpr size_t BATCH = 400;
++    for (size_t begin = 0; begin < work.size() && !state.is_stopped; begin += BATCH) {
++        for (size_t index = begin; index < std::min(begin + BATCH, work.size()); ++index) {
++            workers.QueueWork([this, &item = work[index], &state, &callback, &is_stopped] {
++                if (state.is_stopped) {
++                    return;
++                }
++                const auto& [key, pair] = item;
++                ShaderPools pools;
++                VideoCommon::FoundEnvironment vertex{pair->vertex, Shader::Stage::VertexB};
++                std::optional<VideoCommon::FoundEnvironment> fragment;
++                boost::container::static_vector<Shader::Environment*, 2> envs{&vertex};
++                if (pair->fragment) {
++                    envs.push_back(&fragment.emplace(pair->fragment, Shader::Stage::Fragment));
++                }
++                // Only the driver's cache keeps the result. The game's own draw makes the pipeline
++                // from its real state, so a wrong guess can not change the picture.
++                bool is_built{};
++                try {
++                    is_built =
++                        CreateGraphicsPipeline(pools, key, MakeSpan(envs), nullptr, false) != nullptr;
++                } catch (const std::exception& exception) {
++                    LOG_ERROR(Render_Vulkan, "Prepare: {}", exception.what());
++                }
++                std::scoped_lock lock{state.mutex};
++                state.hashes.push_back(key.Hash());
++                state.failed += is_built ? 0 : 1;
++                ++state.built;
++                callback(VideoCore::LoadCallbackStage::Build, state.built, state.total);
++                if (state.built % 16 == 0 && is_stopped()) {
++                    state.is_stopped = true;
++                }
++            });
++        }
++        workers.WaitForRequests();
++        save();
++    }
++    LOG_INFO(Render_Vulkan, "Prepare: built {} of {}, {} failed, {} s{}", state.built, state.total,
++             state.failed,
++             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
++                                                              build_time)
++                 .count(),
++             state.is_stopped ? ", stopped" : "");
++    finish();
++}
++
+ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
+     const auto [pair, is_new]{graphics_cache.try_emplace(graphics_key)};
+     auto& pipeline{pair->second};
+@@ -815,9 +1178,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
+         }
+         Shader::Environment& env{*envs[env_index]};
+         ++env_index;
+-
+-        const u32 cfg_offset{static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
+-        Shader::Maxwell::Flow::CFG cfg(env, pools.flow_block, cfg_offset, index == 0);
++        // Analyzing the program again here would throw again, which ends the application
+         env.Dump(hash, key.unique_hashes[index]);
+     }
+     LOG_ERROR(Render_Vulkan, "{}", exception.what());
+@@ -829,8 +1190,18 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
+     GetGraphicsEnvironments(environments, graphics_key.unique_hashes);
+ 
+     main_pools.ReleaseContents();
++    const auto start_time{std::chrono::steady_clock::now()};
+     auto pipeline{
+-        CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(), nullptr, true)};
++        CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(), nullptr,
++                               prepared.empty())};
++    if (!prepared.empty() && pipeline && HasOnlyVertexAndFragment(graphics_key)) {
++        // Shows in the log how well the preparation works
++        const auto key{WithoutUnusedState(graphics_key, UsedInputs(environments.envs[1].SPH()))};
++        const auto time{std::chrono::steady_clock::now() - start_time};
++        LOG_INFO(Render_Vulkan, "New pipeline, prepared: {}, {} us",
++                 prepared.contains(key.Hash()),
++                 std::chrono::duration_cast<std::chrono::microseconds>(time).count());
++    }
+     if (!pipeline || pipeline_cache_filename.empty()) {
+         return pipeline;
+     }
+@@ -843,6 +1214,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
              }
          }
          SerializePipeline(key, env_ptrs, pipeline_cache_filename, CACHE_VERSION);
@@ -1266,7 +2093,7 @@ index d0f9809..2b9da0e 100644
      });
      return pipeline;
  }
-@@ -862,6 +881,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
+@@ -862,6 +1234,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
      serialization_thread.QueueWork([this, key, env_ = std::move(env)] {
          SerializePipeline(key, std::array<const GenericEnvironment*, 1>{&env_},
                            pipeline_cache_filename, CACHE_VERSION);
@@ -1274,7 +2101,7 @@ index d0f9809..2b9da0e 100644
      });
      return pipeline;
  }
-@@ -925,9 +945,26 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
+@@ -925,9 +1298,30 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
      return nullptr;
  }
  
@@ -1282,6 +2109,10 @@ index d0f9809..2b9da0e 100644
 +void PipelineCache::SaveVulkanPipelineCache(std::chrono::seconds interval) {
 +    if (!use_vulkan_pipeline_cache || vulkan_pipeline_cache_filename.empty()) {
 +        return;
++    }
++    if (!prepared.empty()) {
++        // The file is large then. The next start can build what is missing in it again.
++        interval = std::max(interval, std::chrono::seconds{600});
 +    }
 +    std::unique_lock lock{vulkan_pipeline_cache_save_mutex, std::try_to_lock};
 +    const auto now{std::chrono::steady_clock::now()};
@@ -1302,7 +2133,7 @@ index d0f9809..2b9da0e 100644
      std::ofstream file(filename, std::ios::binary);
      file.exceptions(std::ifstream::failbit);
      if (!file.is_open()) {
-@@ -946,16 +983,20 @@ void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
+@@ -946,16 +1340,20 @@ void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
          pipeline_cache.Read(&cache_size, cache_data.data());
      }
      file.write(cache_data.data(), cache_size);
@@ -1329,7 +2160,7 @@ index d0f9809..2b9da0e 100644
  
  vk::PipelineCache PipelineCache::LoadVulkanPipelineCache(const std::filesystem::path& filename,
 diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
-index 490f9da..5358308 100644
+index 490f9da..5a22752 100644
 --- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
 +++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
 @@ -6,6 +6,8 @@
@@ -1341,7 +2172,38 @@ index 490f9da..5358308 100644
  #include <array>
  #include <cstddef>
  #include <filesystem>
-@@ -140,6 +142,9 @@ private:
+@@ -16,6 +18,8 @@
+ 
+ #include "common/common_types.h"
+ #include "common/thread_worker.h"
++#include "core/file_sys/vfs/vfs_types.h"
++#include "video_core/rasterizer_interface.h"
+ #include "shader_recompiler/frontend/ir/basic_block.h"
+ #include "shader_recompiler/frontend/ir/value.h"
+ #include "shader_recompiler/frontend/maxwell/control_flow.h"
+@@ -116,7 +120,21 @@ public:
+     void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
+                            const VideoCore::DiskResourceLoadCallback& callback);
+ 
++    /// Builds the likely pipelines of all shaders in the game's files into the driver's cache.
++    /// Runs when the file "prepare" exists next to the cache, and stops when it is deleted.
++    void PrepareShaders(const std::function<FileSys::VirtualFile()>& open_romfs,
++                        const VideoCore::DiskResourceLoadCallback& callback);
++
+ private:
++    /// A pipeline that the game used, to learn which state goes with which shaders
++    struct LearnedPipeline {
++        GraphicsPipelineCacheKey key;  ///< Without state that has no effect
++        std::array<u32, 4> inputs;     ///< Generic inputs of the vertex shader, from its header
++        std::array<u32, 6> outputs;    ///< Inputs and outputs of the fragment shader
++    };
++
++    void Learn(const GraphicsPipelineCacheKey& key, const Shader::Environment* vertex,
++               const Shader::Environment* fragment);
+     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipelineSlowPath();
+ 
+     [[nodiscard]] GraphicsPipeline* BuiltPipeline(GraphicsPipeline* pipeline) const noexcept;
+@@ -140,6 +158,9 @@ private:
      void SerializeVulkanPipelineCache(const std::filesystem::path& filename,
                                        const vk::PipelineCache& pipeline_cache, u32 cache_version);
  
@@ -1351,8 +2213,15 @@ index 490f9da..5358308 100644
      vk::PipelineCache LoadVulkanPipelineCache(const std::filesystem::path& filename,
                                                u32 expected_cache_version);
  
-@@ -169,6 +174,8 @@ private:
+@@ -167,8 +188,15 @@ private:
  
+     std::filesystem::path pipeline_cache_filename;
+ 
++    std::filesystem::path prepare_filename;   ///< Exists while the user wants the preparation
++    std::filesystem::path prepared_filename;  ///< Hashes of the finished pipelines
++    std::vector<LearnedPipeline> learned;
++    ankerl::unordered_dense::set<u64> prepared;
++
      std::filesystem::path vulkan_pipeline_cache_filename;
      vk::PipelineCache vulkan_pipeline_cache;
 +    std::mutex vulkan_pipeline_cache_save_mutex;
@@ -1446,7 +2315,7 @@ index 98062a7..0251835 100644
      impl->little_cache.clear();
      size_t total_size = 0;
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 3c3367c..5ccd196 100644
+index 3c3367c..e797288 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -218,8 +218,7 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
@@ -1725,11 +2594,32 @@ index 3c3367c..5ccd196 100644
      scheduler.Flush();
  }
  
+@@ -927,6 +1045,11 @@ void RasterizerVulkan::LoadDiskResources(u64 title_id, std::stop_token stop_load
+     pipeline_cache.LoadDiskResources(title_id, stop_loading, callback);
+ }
+ 
++void RasterizerVulkan::PrepareShaders(const std::function<FileSys::VirtualFile()>& open_romfs,
++                                      const VideoCore::DiskResourceLoadCallback& callback) {
++    pipeline_cache.PrepareShaders(open_romfs, callback);
++}
++
+ void RasterizerVulkan::FlushWork() {
+ #ifdef ANDROID
+     static constexpr u32 DRAWS_TO_DISPATCH = 512;
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
-index 841933d..3edb2af 100644
+index 841933d..56b126b 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.h
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
-@@ -219,7 +219,6 @@ private:
+@@ -131,6 +131,8 @@ public:
+                                   std::span<const u8> memory) override;
+     void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
+                            const VideoCore::DiskResourceLoadCallback& callback) override;
++    void PrepareShaders(const std::function<FileSys::VirtualFile()>& open_romfs,
++                        const VideoCore::DiskResourceLoadCallback& callback) override;
+ 
+     void InitializeChannel(Tegra::Control::ChannelState& channel) override;
+ 
+@@ -219,7 +221,6 @@ private:
      AccelerateDMA accelerate_dma;
      FenceManager fence_manager;
  
@@ -3002,6 +3892,463 @@ index 183b6b9..aee3fe6 100644
      ankerl::unordered_dense::map<u64, u32> cbuf_values;
      ankerl::unordered_dense::map<u64, Shader::ReplaceConstant> cbuf_replacements;
      std::array<u32, 3> workgroup_size{};
+diff --git a/src/video_core/shader_finder.cpp b/src/video_core/shader_finder.cpp
+new file mode 100755
+index 0000000..0109611
+--- /dev/null
++++ b/src/video_core/shader_finder.cpp
+@@ -0,0 +1,365 @@
++// SPDX-FileCopyrightText: Copyright 2026 DualWield
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include <array>
++#include <cstring>
++#include <map>
++#include <optional>
++#include <set>
++#include <span>
++#include <string_view>
++#include <unordered_map>
++
++#include <zstd.h>
++
++#include "common/cityhash.h"
++#include "common/logging.h"
++#include "core/file_sys/romfs.h"
++#include "core/file_sys/vfs/vfs.h"
++#include "shader_recompiler/exception.h"
++#include "video_core/shader_finder.h"
++
++namespace VideoCommon {
++namespace {
++using Bytes = std::span<const u8>;
++
++constexpr size_t MAX_FILE_SIZE = 256ULL << 20;
++constexpr size_t HEAD_SIZE = 0x4000;
++constexpr u32 GRAPHICS_MAGIC = 0x12345678;
++constexpr u64 SPH_OFFSET = 0x30;  // Instructions start at 0x80. Their groups need that alignment.
++
++template <typename T>
++T Get(Bytes data, u64 offset) {
++    T value{};
++    if (offset <= data.size() && sizeof(T) <= data.size() - offset) {
++        std::memcpy(&value, data.data() + offset, sizeof(T));
++    }
++    return value;
++}
++
++bool HasMagic(Bytes data, u64 offset, std::string_view magic) {
++    return offset <= data.size() && magic.size() <= data.size() - offset &&
++           std::memcmp(data.data() + offset, magic.data(), magic.size()) == 0;
++}
++
++bool MayHoldShaders(Bytes head) {
++    using namespace std::string_view_literals;
++    for (const auto magic : {"SARC"sv, "FSHA"sv, "BNSH"sv, "BAHS"sv, "VFXB"sv, "YB"sv, "BY"sv}) {
++        if (HasMagic(head, 0, magic)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++/// Unpacks at most max_size bytes. Empty on errors, for example when a dictionary is needed.
++std::vector<u8> UnpackZstd(Bytes data, size_t max_size) {
++    std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> context{ZSTD_createDCtx(), ZSTD_freeDCtx};
++    std::vector<u8> result;
++    ZSTD_inBuffer input{data.data(), data.size(), 0};
++    while (result.size() < max_size) {
++        const size_t old_size = result.size();
++        const size_t step = std::min<size_t>(max_size - old_size, std::max<size_t>(old_size, HEAD_SIZE));
++        result.resize(old_size + step);
++        ZSTD_outBuffer output{result.data() + old_size, step, 0};
++        size_t left = 1;
++        while (output.pos < output.size && left != 0) {
++            const size_t in_before = input.pos;
++            const size_t out_before = output.pos;
++            left = ZSTD_decompressStream(context.get(), &output, &input);
++            if (ZSTD_isError(left)) {
++                return {};
++            }
++            if (input.pos == in_before && output.pos == out_before) {
++                break;
++            }
++        }
++        result.resize(old_size + output.pos);
++        if (output.pos < step) {
++            break;
++        }
++    }
++    return result;
++}
++
++std::vector<u8> UnpackYaz0(Bytes data, size_t max_size) {
++    const u32 size = data.size() < 0x10 ? 0
++                                        : u32{data[4]} << 24 | u32{data[5]} << 16 |
++                                              u32{data[6]} << 8 | u32{data[7]};
++    std::vector<u8> out;
++    const size_t wanted = std::min<size_t>(size, max_size);
++    out.reserve(wanted);
++    size_t in = 0x10;
++    while (out.size() < wanted && in < data.size()) {
++        u8 flags = data[in++];
++        for (int bit = 0; bit < 8 && out.size() < wanted; ++bit, flags = static_cast<u8>(flags << 1)) {
++            if (flags & 0x80) {
++                if (in >= data.size()) {
++                    return out;
++                }
++                out.push_back(data[in++]);
++                continue;
++            }
++            if (in + 2 > data.size()) {
++                return out;
++            }
++            const u32 pair = u32{data[in]} << 8 | data[in + 1];
++            in += 2;
++            const size_t distance = (pair & 0xfff) + 1;
++            size_t count = (pair >> 12) + 2;
++            if (count == 2) {
++                if (in >= data.size()) {
++                    return out;
++                }
++                count = size_t{data[in++]} + 0x12;
++            }
++            if (distance > out.size()) {
++                return {};
++            }
++            for (; count != 0 && out.size() < wanted; --count) {
++                out.push_back(out[out.size() - distance]);
++            }
++        }
++    }
++    return out;
++}
++
++std::vector<u8> Unpack(Bytes data, size_t max_size) {
++    using namespace std::string_view_literals;
++    if (HasMagic(data, 0, "\x28\xb5\x2f\xfd"sv)) {
++        return UnpackZstd(data, max_size);
++    }
++    if (HasMagic(data, 0, "Yaz0"sv)) {
++        return UnpackYaz0(data, max_size);
++    }
++    return {};
++}
++
++class Finder {
++public:
++    void Search(Bytes file, u32 container_) {
++        using namespace std::string_view_literals;
++        container = container_;
++        const std::string_view text{reinterpret_cast<const char*>(file.data()), file.size()};
++        for (size_t at = text.find("BNSH\0\0\0\0"sv); at != text.npos;
++             at = text.find("BNSH\0\0\0\0"sv, at + 8)) {
++            SearchBnsh(file.subspan(at));
++        }
++        for (size_t at = text.find("BAHS\x09\0\0\0"sv); at != text.npos;
++             at = text.find("BAHS\x09\0\0\0"sv, at + 8)) {
++            SearchBahs(file.subspan(at));
++        }
++    }
++
++    std::vector<FoundPair> pairs;
++    std::unordered_map<u64, std::shared_ptr<const FoundProgram>> programs;
++
++private:
++    std::shared_ptr<const FoundProgram> Program(Bytes data, u64 code, u64 control) {
++        if (Get<u32>(data, code) != GRAPHICS_MAGIC) {
++            return nullptr;
++        }
++        static constexpr u64 SELF_BRANCH_A = 0xE2400FFFFF87000FULL;
++        static constexpr u64 SELF_BRANCH_B = 0xE2400FFFFF07000FULL;
++        const u64 begin = code + SPH_OFFSET;
++        const u64 limit = std::min<u64>(data.size(), begin + 0x100000);
++        u64 end = begin;
++        for (;; end += sizeof(u64)) {
++            if (end + sizeof(u64) > limit) {
++                return nullptr;
++            }
++            const u64 inst = Get<u64>(data, end);
++            if (inst == SELF_BRANCH_A || inst == SELF_BRANCH_B) {
++                break;
++            }
++        }
++        // Copy first, the source may not be aligned
++        FoundProgram program;
++        program.code.resize((end - begin) / sizeof(u64) + 1);
++        std::memcpy(program.code.data(), data.data() + begin, end - begin + sizeof(u64));
++        program.hash =
++            Common::CityHash64(reinterpret_cast<const char*>(program.code.data()), end - begin);
++        const auto it = programs.find(program.hash);
++        if (it != programs.end()) {
++            return it->second;
++        }
++        const u64 constants = code + Get<u32>(data, control + 0x700);
++        const u64 constants_size = Get<u32>(data, control + 0x6fc);
++        if (constants_size <= 0x10000 && constants <= data.size() &&
++            constants_size <= data.size() - constants) {
++            program.constants.assign(data.begin() + constants,
++                                     data.begin() + constants + constants_size);
++        }
++        auto shared = std::make_shared<const FoundProgram>(std::move(program));
++        programs.emplace(shared->hash, shared);
++        return shared;
++    }
++
++    void Add(std::shared_ptr<const FoundProgram> vertex,
++             std::shared_ptr<const FoundProgram> fragment) {
++        if (vertex && known.emplace(vertex->hash, fragment ? fragment->hash : 0).second) {
++            pairs.push_back({std::move(vertex), std::move(fragment), container});
++        }
++    }
++
++    void SearchBnsh(Bytes data) {
++        if (!HasMagic(data, 0x60, "grsc")) {
++            return;
++        }
++        const u32 count = Get<u32>(data, 0x7c);
++        const u64 variations = Get<u64>(data, 0x80);
++        if (variations > data.size() || count > (data.size() - variations) / 0x40) {
++            return;
++        }
++        for (u32 index = 0; index < count; ++index) {
++            const u64 program = Get<u64>(data, variations + index * 0x40ULL + 0x10);
++            if (program == 0 || program > data.size()) {
++                continue;
++            }
++            // Vertex, hull, domain, geometry, pixel, compute
++            std::array<u64, 6> stages{};
++            for (size_t stage = 0; stage < stages.size(); ++stage) {
++                stages[stage] = Get<u64>(data, program + 8 + stage * 8);
++            }
++            if (stages[0] == 0 || stages[1] != 0 || stages[2] != 0 || stages[3] != 0) {
++                continue;
++            }
++            const auto load = [&](u64 stage) {
++                return stage < data.size()
++                           ? Program(data, Get<u64>(data, stage + 0x10), Get<u64>(data, stage + 8))
++                           : nullptr;
++            };
++            auto fragment = stages[4] != 0 ? load(stages[4]) : nullptr;
++            if (stages[4] != 0 && !fragment) {
++                continue;
++            }
++            Add(load(stages[0]), std::move(fragment));
++        }
++    }
++
++    void SearchBahs(Bytes data) {
++        struct Record {
++            u32 stage;
++            u64 code;
++            u64 control;
++        };
++        const u64 area = u64{Get<u32>(data, 0x14)} + 0x150;
++        const u64 code_area = Get<u32>(data, 0x1c);
++        const u32 count = Get<u32>(data, area + 4);
++        u64 at = area + 8;
++        std::vector<Record> records;
++        for (u32 index = 0; index < count; ++index) {
++            const u32 size = Get<u32>(data, at);
++            if (size < 0x20 || at > data.size() || size > data.size() - at) {
++                return;
++            }
++            records.push_back({
++                .stage = Get<u32>(data, at + 4),
++                .code = code_area + Get<u32>(data, at + 0x10),
++                .control = at + 0x10 + static_cast<s64>(Get<s32>(data, at + 0x1c)),
++            });
++            at += size;
++        }
++        for (size_t index = 0; index + 1 < records.size(); ++index) {
++            const Record& vertex = records[index];
++            const Record& pixel = records[index + 1];
++            if (vertex.stage == 0 && pixel.stage == 1) {
++                if (auto fragment = Program(data, pixel.code, pixel.control)) {
++                    Add(Program(data, vertex.code, vertex.control), std::move(fragment));
++                }
++                ++index;
++            }
++        }
++    }
++
++    std::set<std::pair<u64, u64>> known;
++    u32 container{};
++};
++
++void ListFiles(const FileSys::VirtualDir& dir, std::vector<FileSys::VirtualFile>& files) {
++    for (const auto& file : dir->GetFiles()) {
++        files.push_back(file);
++    }
++    for (const auto& child : dir->GetSubdirectories()) {
++        ListFiles(child, files);
++    }
++}
++} // Anonymous namespace
++
++std::vector<FoundPair> FindShaderPrograms(const FileSys::VirtualFile& romfs,
++                                          const std::function<bool()>& is_stopped,
++                                          const std::function<void(size_t, size_t)>& progress) {
++    const FileSys::VirtualDir root = romfs ? FileSys::ExtractRomFS(romfs) : nullptr;
++    if (!root) {
++        return {};
++    }
++    std::vector<FileSys::VirtualFile> files;
++    ListFiles(root, files);
++
++    Finder finder;
++    u32 container = 0;
++    for (size_t index = 0; index < files.size() && !is_stopped(); ++index) {
++        progress(index, files.size());
++        const auto& file = files[index];
++        const size_t size = file->GetSize();
++        if (size < 0x100 || size > MAX_FILE_SIZE) {
++            continue;
++        }
++        // Look at the start first. Most files are models, textures and sounds.
++        std::vector<u8> head(std::min(size, HEAD_SIZE));
++        head.resize(file->Read(head.data(), head.size(), 0));
++        const bool is_packed = HasMagic(head, 0, "\x28\xb5\x2f\xfd") || HasMagic(head, 0, "Yaz0");
++        if (is_packed) {
++            // A Zstandard block can be larger than the part that was read
++            std::vector<u8> start(std::min<size_t>(size, 0x24000));
++            start.resize(file->Read(start.data(), start.size(), 0));
++            if (!MayHoldShaders(Unpack(start, 0x40))) {
++                continue;
++            }
++        } else if (!MayHoldShaders(head)) {
++            continue;
++        }
++        std::vector<u8> data(size);
++        data.resize(file->Read(data.data(), size, 0));
++        if (is_packed) {
++            data = Unpack(data, MAX_FILE_SIZE);
++        }
++        const size_t old_count = finder.pairs.size();
++        finder.Search(data, container);
++        container += finder.pairs.size() != old_count ? 1 : 0;
++    }
++    LOG_INFO(Render, "Found {} programs in {} pairs in {} of {} files", finder.programs.size(),
++             finder.pairs.size(), container, files.size());
++    return std::move(finder.pairs);
++}
++
++FoundEnvironment::FoundEnvironment(std::shared_ptr<const FoundProgram> program_,
++                                   Shader::Stage stage_)
++    : program{std::move(program_)} {
++    stage = stage_;
++    start_address = static_cast<u32>(SPH_OFFSET);
++    is_proprietary_driver = true;
++    std::memcpy(&sph, program->code.data(),
++                std::min(sizeof(sph), program->code.size() * sizeof(u64)));
++}
++
++u64 FoundEnvironment::ReadInstruction(u32 address) {
++    const size_t index = (address - start_address) / sizeof(u64);
++    if (address < start_address || index >= program->code.size()) {
++        throw Shader::LogicError("Out of bounds address {}", address);
++    }
++    return program->code[index];
++}
++
++u32 FoundEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
++    if (cbuf_index == 1) {
++        return Get<u32>(program->constants, cbuf_offset);
++    }
++    return cbuf_index == TextureBoundBuffer() ? cbuf_offset / 4 : 0;
++}
++
++u32 FoundEnvironment::LocalMemorySize() const {
++    return static_cast<u32>(sph.LocalMemorySize()) + sph.common3.shader_local_memory_crs_size;
++}
++
++} // namespace VideoCommon
+diff --git a/src/video_core/shader_finder.h b/src/video_core/shader_finder.h
+new file mode 100755
+index 0000000..48bdd49
+--- /dev/null
++++ b/src/video_core/shader_finder.h
+@@ -0,0 +1,80 @@
++// SPDX-FileCopyrightText: Copyright 2026 DualWield
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include <functional>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "common/common_types.h"
++#include "core/file_sys/vfs/vfs_types.h"
++#include "shader_recompiler/environment.h"
++
++namespace VideoCommon {
++
++/// A compiled graphics program as it is stored in a game's files
++struct FoundProgram {
++    u64 hash{};                 ///< Same hash as GenericEnvironment::Analyze
++    std::vector<u64> code;      ///< Program header and instructions, with the end marker
++    std::vector<u8> constants;  ///< Constants made by the compiler, bound as constant buffer 1
++};
++
++/// Programs that the game uses together. The fragment program may be missing.
++struct FoundPair {
++    std::shared_ptr<const FoundProgram> vertex;
++    std::shared_ptr<const FoundProgram> fragment;
++    u32 container{};  ///< Number of the file it came from
++};
++
++/// Finds the graphics programs in the standard shader containers (BNSH, and BAHS version 9) of a
++/// game, also inside SARC, FSHA, VFXB and BYML files and Zstandard or Yaz0 compression.
++/// Layouts: docs/nvn/SHADERS.md of SuperMarioWonderRecomp (MIT).
++std::vector<FoundPair> FindShaderPrograms(const FileSys::VirtualFile& romfs,
++                                          const std::function<bool()>& is_stopped,
++                                          const std::function<void(size_t, size_t)>& progress);
++
++/// Answers the questions of the shader translator for a program from a file. Texture handles only
++/// exist while the game runs, so they get made up numbers. The translator only compares them.
++class FoundEnvironment final : public Shader::Environment {
++public:
++    explicit FoundEnvironment(std::shared_ptr<const FoundProgram> program, Shader::Stage stage);
++
++    u64 ReadInstruction(u32 address) override;
++    u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) override;
++    Shader::TextureType ReadTextureType(u32) override {
++        return Shader::TextureType::Color2D;
++    }
++    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
++        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
++    }
++    bool IsTexturePixelFormatInteger(u32) override {
++        return false;
++    }
++    u32 ReadViewportTransformState() override {
++        return 1;
++    }
++    u32 TextureBoundBuffer() const override {
++        return 2;
++    }
++    u32 LocalMemorySize() const override;
++    u32 SharedMemorySize() const override {
++        return 0;
++    }
++    std::array<u32, 3> WorkgroupSize() const override {
++        return {};
++    }
++    bool HasHLEMacroState() const override {
++        return false;
++    }
++    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
++        return std::nullopt;
++    }
++    void Dump(u64, u64) override {}
++
++private:
++    std::shared_ptr<const FoundProgram> program;
++};
++
++} // namespace VideoCommon
 diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
 index 5a1c680..d9fb76d 100644
 --- a/src/video_core/texture_cache/texture_cache.h

@@ -114,6 +114,7 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
             next = -1
             for (o in SwitchSettings.all) apply(o, SwitchSettings.value(activity, o))
             prepareWide()
+            prepareShaders()
             NativeLibrary.run(game.path, program, true)
             lock.withLock { running = false; paused = false }
             // Some games consist of several programs, and "Restart game" also ends up here.
@@ -125,6 +126,19 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
     }
 
     // ------------------------------------------------------------ window and pause
+
+    /** The engine looks for this file, and stops its work when the file goes away. */
+    private val prepare get() = File(Switch.dir, "shader/${id.lowercase()}/prepare")
+
+    /** The wish holds for one start, so that a crash can not come back at every start. */
+    private fun prepareShaders() {
+        if (id.isEmpty()) return
+        prepare.delete()
+        if (!SwitchSettings.on(activity, SwitchSettings.PREPARE)) return
+        SwitchSettings.set(activity, SwitchSettings.PREPARE, "false")
+        prepare.parentFile!!.mkdirs()
+        if (prepare.createNewFile()) (activity as? GameActivity)?.preparing { prepare.delete() }
+    }
 
     @Volatile private var running = false
     @Volatile private var failed = false
