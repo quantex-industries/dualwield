@@ -38,6 +38,13 @@ interface GuideBuilder {
     fun heading(text: String)
     fun note(text: String)
     fun row(item: MenuItem)
+    /** What is being played, large. */
+    fun header(game: Store.Game)
+    fun game(g: Store.Game, value: String?, act: () -> Unit)
+    /** Symbols in a row at the very bottom, which stays there while the list scrolls. */
+    fun dock(items: List<MenuItem>)
+    /** Shows another page in place of this one. B comes back. */
+    fun page(title: String, build: GuideBuilder.() -> Unit)
     fun slot(n: Int, s: Save?, load: () -> Unit, save: () -> Unit)
     fun layouts(now: DsLayout, pick: (DsLayout) -> Unit)
     fun rebuild()
@@ -50,7 +57,7 @@ interface GuideBuilder {
  * keys to [key], because the lower screen can not get any.
  */
 @SuppressLint("ViewConstructor")
-class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, private val tabs: List<GuideTab>, start: Int, private val close: () -> Unit) : FrameLayout(c), GuideBuilder {
+class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<GuideTab>, start: Int, private val close: () -> Unit) : FrameLayout(c), GuideBuilder {
     private class Cell(val view: View, val act: () -> Unit)
 
     private val d = resources.displayMetrics.density
@@ -90,6 +97,9 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
         }
     }
     private val name = c.label("", 20f, 750)
+    private val foot = LinearLayout(c).apply { gravity = Gravity.CENTER; clipChildren = false; setPadding(c.dp(14), c.dp(6), c.dp(14), c.dp(12)) }
+    private val hints = LinearLayout(c)
+    private val pages = ArrayList<GuideTab>()
     private val pane = object : LinearLayout(c) {
         private val box = RectF()
         private val solid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF0141518.toInt() }
@@ -112,17 +122,18 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
             setWillNotDraw(false)
             isClickable = true
             isFocusable = false
-            addView(head(game), LinearLayout.LayoutParams(-1, -2))
+            if (below) addView(status().apply { gravity = Gravity.END; setPadding(c.dp(20), c.dp(14), c.dp(20), 0) }, LinearLayout.LayoutParams(-1, -2))
             addView(LinearLayout(c).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(c.dp(12), 0, c.dp(12), 0)
+                setPadding(c.dp(12), c.dp(12), c.dp(12), c.dp(if (below) 10 else 2))
                 if (!below) addView(hint("L1"))
                 for (h in heads) addView(h, LinearLayout.LayoutParams(0, c.dp(46), 1f).apply { setMargins(c.dp(3), 0, c.dp(3), 0) })
                 if (!below) addView(hint("R1"))
             }, LinearLayout.LayoutParams(-1, -2))
-            if (!below) addView(name.apply { setPadding(c.dp(24), c.dp(14), c.dp(20), c.dp(4)); isAccessibilityHeading = true })
+            addView(name.apply { setPadding(c.dp(24), c.dp(14), c.dp(20), c.dp(4)); isAccessibilityHeading = true })
             addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-            if (!below) addView(LinearLayout(c).apply {
+            addView(foot, LinearLayout.LayoutParams(-1, -2))
+            if (!below) addView(hints.apply {
                 gravity = Gravity.CENTER
                 setPadding(c.dp(16), c.dp(8), c.dp(16), c.dp(12))
                 for ((k, v) in listOf("A" to "Select", "B" to "Back")) {
@@ -135,6 +146,7 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
             }, LinearLayout.LayoutParams(-1, -2))
         }
         addView(pane)
+        if (!below) addView(status(), LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, c.dp(16), c.dp(24), 0) })
         alpha = 0f
         rebuild()
         // A moment of time for the blurred picture, but the screen comes also without it.
@@ -147,26 +159,58 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
         setPadding(context.dp(7), context.dp(5), context.dp(7), context.dp(5))
     }
 
-    /** What is being played, the time and the battery. */
-    private fun head(game: Store.Game?) = LinearLayout(context).apply {
+    /** Tiny, in the top right corner: the time, the microphone and the battery. */
+    private fun status() = LinearLayout(context).apply {
         val c = context
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(c.dp(20), c.dp(if (below) 18 else 16), c.dp(20), c.dp(12))
-        addView(CoverView(c, 10).apply { show(game) }, LinearLayout.LayoutParams(c.dp(46), c.dp(46)))
-        addView(LinearLayout(c).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(c.label(game?.title ?: "DualWield", 16f, 700))
-            val s = if (game != null) PlayTime.seconds(c, game) else 0
-            val system = game?.system?.label ?: "No game chosen"
-            addView(c.label(if (s >= 60) "$system · ${PlayTime.text(s)}" else system, 12f, 500, INK_MUTED).apply { setPadding(0, c.dp(5), 0, 0) })
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = c.dp(12); marginEnd = c.dp(10) })
-        addView(LinearLayout(c).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            addView(TextClock(c).apply { textSize = 13f; typeface = Type.of(c, 600); setTextColor(INK); includeFontPadding = false })
-            val v = c.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-            if (v in 1..100) addView(c.label("$v%", 12f, 500, INK_MUTED).apply { setPadding(0, c.dp(5), 0, 0) })
+        addView(TextClock(c).apply { textSize = 12f; typeface = Type.of(c, 600); setTextColor(INK); includeFontPadding = false })
+        // DualWield has no voice chat yet and never listens.
+        addView(ImageView(c).apply { setImageDrawable(IconDrawable("mic_off", INK)); contentDescription = "Microphone off" }, LinearLayout.LayoutParams(c.dp(15), c.dp(15)).apply { marginStart = c.dp(10) })
+        val v = c.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        if (v in 1..100) addView(c.label("$v%", 12f, 600), LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(10) })
+    }
+
+    override fun header(game: Store.Game) {
+        half = null
+        val c = context
+        list.addView(LinearLayout(c).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(c.dp(6), c.dp(4), c.dp(6), c.dp(12))
+            addView(CoverView(c, 10).apply { show(game) }, LinearLayout.LayoutParams(c.dp(46), c.dp(46)))
+            addView(LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(c.label(game.title, 16f, 700))
+                val s = PlayTime.seconds(c, game)
+                addView(c.label(if (s >= 60) "${game.system.label} · ${PlayTime.text(s)}" else game.system.label, 12f, 500, INK_MUTED).apply { setPadding(0, c.dp(5), 0, 0) })
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = c.dp(12) })
         })
+    }
+
+    override fun game(g: Store.Game, value: String?, act: () -> Unit) = line(MenuItem(g.title, value, null, act), CoverView(context, 7).apply { show(g) })
+
+    override fun dock(items: List<MenuItem>) {
+        val c = context
+        val cells = items.map { m ->
+            cell(FrameLayout(c).apply {
+                addView(ImageView(c).apply { setImageDrawable(IconDrawable(m.icon ?: "info", INK)) }, FrameLayout.LayoutParams(c.dp(22), c.dp(22), Gravity.CENTER))
+                // What waits there, for example the number of notifications.
+                if (m.value != null) addView(c.label(m.value, 10f, 750, BG).apply {
+                    gravity = Gravity.CENTER
+                    minWidth = c.dp(16); minHeight = c.dp(16)
+                    background = GradientDrawable().apply { cornerRadius = 8 * d; setColor(ACCENT) }
+                }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, c.dp(5), c.dp(8), 0) })
+                contentDescription = listOfNotNull(m.label, m.value).joinToString(", ")
+            }, m.action)
+        }
+        foot.removeAllViews()
+        cells.forEachIndexed { i, x -> foot.addView(x.view, LinearLayout.LayoutParams(0, c.dp(if (below) 58 else 46), 1f).apply { if (i > 0) marginStart = c.dp(6) }) }
+        docked = cells
+    }
+    private var docked: List<Cell>? = null
+
+    override fun page(title: String, build: GuideBuilder.() -> Unit) {
+        pages += GuideTab(title, "", build)
+        turned()
     }
 
     // ------------------------------------------------------------ picture
@@ -239,8 +283,20 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
 
     private fun turn(i: Int) {
         tab = (i + tabs.size) % tabs.size
-        row = 0; col = 0
+        pages.clear()
         Feedback.give(Feedback.Kind.TAB)
+        turned()
+    }
+
+    private fun back() {
+        if (pages.isEmpty()) { close(); return }
+        pages.removeAt(pages.size - 1)
+        Feedback.give(Feedback.Kind.BACK)
+        turned()
+    }
+
+    private fun turned() {
+        row = 0; col = 0
         scroll.scrollTo(0, 0)
         rebuild()
         list.alpha = 0.2f
@@ -252,8 +308,15 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
         rows.clear()
         list.removeAllViews()
         half = null
-        tabs[tab].build(this)
-        name.text = tabs[tab].name
+        docked = null
+        val now = pages.lastOrNull() ?: tabs[tab]
+        now.build(this)
+        docked?.let { rows += it }
+        foot.visibility = if (docked != null) VISIBLE else GONE
+        hints.visibility = if (docked == null) VISIBLE else GONE
+        name.text = now.name
+        // The first page needs the room, and says itself what it is.
+        name.visibility = if (tab == 0 && pages.isEmpty()) GONE else VISIBLE
         heads.forEachIndexed { i, h ->
             val on = i == tab
             h.isSelected = on
@@ -279,12 +342,17 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
     /** On the lower screen two items share a line. This is the line that still has room. */
     private var half: LinearLayout? = null
 
-    override fun row(item: MenuItem) {
+    override fun row(item: MenuItem) = line(item, null)
+
+    private fun line(item: MenuItem, cover: CoverView?) {
         val c = context
         val v = LinearLayout(c).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = c.dp(if (below) 66 else 52)
-            setPadding(c.dp(14), c.dp(8), c.dp(14), c.dp(8))
+            // Home, the library and four games have to fit above the dock.
+            val low = !below && tab == 0 && pages.isEmpty()
+            minimumHeight = c.dp(if (below) 66 else if (low) 45 else 52)
+            (if (low) 5 else 8).let { setPadding(c.dp(14), c.dp(it), c.dp(14), c.dp(it)) }
+            cover?.let { addView(it, LinearLayout.LayoutParams(c.dp(if (below) 44 else 32), c.dp(if (below) 44 else 32)).apply { marginEnd = c.dp(if (below) 12 else 9); if (!below) marginStart = -c.dp(5) }) }
             item.icon?.let { addView(ImageView(c).apply { setImageDrawable(IconDrawable(it, INK)) }, LinearLayout.LayoutParams(c.dp(22), c.dp(22)).apply { marginEnd = c.dp(14) }) }
             if (below) addView(LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
@@ -436,6 +504,7 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
         Feedback.give(Feedback.Kind.MOVE)
         mark()
         val v = rows[row][col].view
+        if (rows[row] === docked) return
         val r = Rect(0, 0, v.width, v.height)
         scroll.offsetDescendantRectToMyCoords(v, r)
         val gap = context.dp(if (row == 0) 60 else 14)
@@ -443,7 +512,7 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
         if (r.top - gap < y) scroll.smoothScrollTo(0, max(0, r.top - gap)) else if (r.bottom + gap > y + scroll.height) scroll.smoothScrollTo(0, r.bottom + gap - scroll.height)
     }
 
-    private fun middle(v: View): Int { val r = Rect(0, 0, v.width, v.height); scroll.offsetDescendantRectToMyCoords(v, r); return r.centerX() }
+    private fun middle(v: View): Int { val r = Rect(0, 0, v.width, v.height); offsetDescendantRectToMyCoords(v, r); return r.centerX() }
 
     /** Volume keys and the like are left to the system. */
     fun key(e: KeyEvent): Boolean {
@@ -455,7 +524,8 @@ class PauseGuide(c: Context, game: Store.Game?, private val below: Boolean, priv
                 else if (armed == code) {
                     armed = 0
                     if (e.isCanceled || left) return true
-                    if (code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_BUTTON_START || code == KeyEvent.KEYCODE_BUTTON_MODE) close()
+                    if (code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BACK) back()
+                    else if (code == KeyEvent.KEYCODE_BUTTON_START || code == KeyEvent.KEYCODE_BUTTON_MODE) close()
                     else if (!ring) { ring = true; mark() } else rows.getOrNull(row)?.getOrNull(col)?.let { Feedback.give(Feedback.Kind.TAP); it.act() }
                 }
             }

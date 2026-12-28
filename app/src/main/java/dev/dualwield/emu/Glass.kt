@@ -500,6 +500,7 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
             "handheld" -> {
                 box(2f, 6f, 22f, 18f, 4f); line(7f, 6f, 7f, 18f); line(17f, 6f, 17f, 18f); dot(4.6f, 10f, 1.1f); dot(19.4f, 14f, 1.1f)
             }
+            "person" -> { ring(12f, 8f, 3.8f); lines.addArc(4.5f, 14f, 19.5f, 29f, 180f, 180f); line(4.5f, 21.4f, 19.5f, 21.4f) }
             "friends" -> {
                 ring(9f, 8.2f, 3.4f); lines.addArc(2.8f, 14f, 15.2f, 26.4f, 180f, 180f)
                 lines.addArc(13.4f, 5f, 19.6f, 11.2f, 250f, 220f); lines.addArc(13f, 14.6f, 21.6f, 25f, 285f, 75f)
@@ -530,7 +531,7 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
 
     companion object {
         private val PINS = floatArrayOf(9.5f, 14.5f)
-        val NAMES = setOf("friends", "home", "play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
+        val NAMES = setOf("person", "friends", "home", "play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
             "driver", "gamepad", "folder", "chip", "link", "info", "download", "check", "pad", "remap", "pause", "shuffle", "sound", "haptics",
             "close", "back", "next", "disc", "handheld", "shelf", "report", "share", "bin", "log")
     }

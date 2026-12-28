@@ -100,6 +100,7 @@ class GameActivity : Activity() {
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(stopReceiver, filter, "$packageName.NONE", null)
         displays.registerDisplayListener(displayListener, ui)
         applyDisplay()
+        LaunchActivity.mark(this).writeText(rom.path)
         thread { runCatching { boot() }.onFailure { onNativeEvent(EV_FATAL, it.message ?: "The game could not be started.") } }
     }
 
@@ -286,51 +287,74 @@ class GameActivity : Activity() {
     private fun showMenu() {
         if (menuOpen || controlsOpen || closing || guide != null) return
         val below = bottom
-        val g = PauseGuide(below?.context ?: this, Store.Game(rom, sys), below != null, guideTabs(), recentTab) { closeGuide() }
+        val g = PauseGuide(below?.context ?: this, below != null, guideTabs(), 0) { closeGuide() }
         guide = g
         updatePause()
         if (below != null) below.cover(g) else (view.parent as FrameLayout).addView(g, FrameLayout.LayoutParams(-1, -1))
         // A paused DS game is drawn again with every change. The others show the picture from the moment of the pause.
         Frost.take(view) { f, still -> if (guide === g) g.behind(f, if (below == null && sys != Sys.NDS) still else null) }
     }
-    private var recentTab = 0
 
     private fun closeGuide(now: Boolean = false) {
         val g = guide ?: return
         guide = null
-        recentTab = g.tab
         g.leave(now) { (g.parent as? ViewGroup)?.removeView(g) }
         // After the event that closed it, so the game does not see half of a press.
         ui.post { updatePause(); hideBars() }
     }
 
     private fun guideTabs(): List<GuideTab> {
-        val tabs = mutableListOf(GuideTab("Game", "home") {
-            row(MenuItem("Resume", null, "play") { closeGuide() })
-            row(MenuItem("Fast forward", if (fast) "On" else "Off", "fast") { toggleFast(); rebuild() })
-            if (bottom != null) row(MenuItem("Swap screens", null, "swap") { toggleSwap(); closeGuide() })
-            row(MenuItem("Restart game", null, "restart") { engine.reset(); closeGuide() })
-            row(MenuItem("Quit to library", null, "quit") { closeGuide(); shutdown() })
-        })
+        val a = this
+        return listOf(
+            GuideTab("DualWield", "handheld") {
+                homePage(a, rom, { library(false) }, { library(true) }) { g -> if (g.file == rom) closeGuide() else change(g) }
+            },
+            GuideTab("Party & chat", "friends") { friendRows(a, "I'm playing ${Store.cleanTitle(rom.nameWithoutExtension)} (${sys.label}). Join me!") },
+            GuideTab("Game", "gamepad") { gameRows(this) },
+            GuideTab("Account", "person") {
+                row(MenuItem("Controls", null, "remap") { showControls() })
+                row(MenuItem("${sys.label} settings", null, "gear") { showOptions() })
+            },
+        )
+    }
+
+    private fun gameRows(b: GuideBuilder) = b.apply {
+        header(Store.Game(rom, sys))
+        row(MenuItem("Resume", null, "play") { closeGuide() })
         // Switch games save by themselves.
-        if (engine.libretro) tabs += GuideTab("Saves", "save") {
+        if (engine.libretro) row(MenuItem("Save states", null, "save") { page("Save states") {
             val g = Store.Game(rom, sys)
             for (n in 1..Saves.SLOTS) {
                 val s = stateFile(n).takeIf { it.isFile }?.let { Save(g, n, it) }
                 slot(n, s, { slot = n; loadState(); closeGuide() }) { slot = n; saveState() }
             }
-        }
-        tabs += GuideTab("Screen", "picture") {
+        } })
+        row(MenuItem("Screen", if (sys == Sys.NDS && bottom == null) Picture.ds(this@GameActivity).label else null, "picture") { page("Screen") {
             if (sys == Sys.NDS && bottom == null) dsRows(this)
             pictureRows(this)
-        }
-        tabs += GuideTab("Friends", "friends") { friendRows(this@GameActivity, "I'm playing ${Store.cleanTitle(rom.nameWithoutExtension)} (${sys.label}). Join me!") }
-        tabs += GuideTab("Settings", "gear") {
-            row(MenuItem("Controls", null, "remap") { showControls() })
-            row(MenuItem("${sys.label} settings", null, "gear") { showOptions() })
-        }
-        return tabs
+        } })
+        if (bottom != null) row(MenuItem("Swap screens", null, "swap") { toggleSwap(); closeGuide() })
+        row(MenuItem("Fast forward", if (fast) "On" else "Off", "fast") { toggleFast(); rebuild() })
+        row(MenuItem("Controls", null, "remap") { showControls() })
+        row(MenuItem("${sys.label} settings", null, "gear") { showOptions() })
+        row(MenuItem("Restart game", null, "restart") { engine.reset(); closeGuide() })
+        row(MenuItem("Quit game", null, "quit") { closeGuide(); shutdown() })
     }
+
+    /** Goes to the library. The game stays paused behind it, and starting it again comes back to this moment. */
+    private fun library(all: Boolean) {
+        startActivity(Intent(this, MainActivity::class.java).putExtra("all", all)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle())
+        closeGuide(now = true)
+    }
+
+    /** Ends this game for another one, which the library then starts. */
+    private fun change(g: Store.Game) = glassMenu("Start ${g.title}?", listOf(
+        MenuItem("Start", null, "play") {
+            startActivity(Intent(this, LaunchActivity::class.java).putExtra("rom", g.file.path).putExtra("system", g.system.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        },
+        MenuItem("Cancel", null, "back") {}), "This closes ${Store.cleanTitle(rom.nameWithoutExtension)}. What you did not save in it is lost.")
 
     private fun dsRows(b: GuideBuilder) {
         val now = Picture.ds(this)
@@ -540,6 +564,7 @@ class GameActivity : Activity() {
     private fun shutdown() {
         if (closing) return
         closing = true
+        LaunchActivity.mark(this).delete()
         Logs.add("Game closed at %.0f fps".format(engine.fps()))
         Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
         bottom?.dismiss()

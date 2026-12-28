@@ -297,8 +297,20 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ library
 
+    /** All games in one grid by name, for "My games" in the guide. */
+    private var grid = false
+    private fun openAll() { select(0); grid = true; show(fresh = true) }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        if (!i.hasExtra("all")) return
+        panel?.close(now = true)
+        if (i.getBooleanExtra("all", false)) openAll() else select(0)
+    }
+
     private fun select(i: Int) {
         tab = i
+        grid = false
         bar.pick(i)
         shelfBar.post { (bar.tab(i)).let { v -> shelfBar.smoothScrollTo(v.left + v.width / 2 - shelfBar.width / 2, 0) } }
         show(fresh = true)
@@ -363,10 +375,13 @@ class MainActivity : Activity() {
         // Everything together starts with what was played last.
         shown = if (t.system == null) played + games.filter { it.file.path !in recent } else games.filter { it.system == t.system }
         val moments = shown.flatMap { saves[it.file].orEmpty() }.sortedByDescending { it.time }.take(20)
+        if (grid) shown = shown.sortedBy { it.title.lowercase() }
         val shelves = ArrayList<Shelf>()
-        if (t.system == null && played.isNotEmpty()) shelves += Shelf("Recently played", played)
-        if (moments.isNotEmpty()) shelves += Shelf("Save states", emptyList(), moments)
-        if (t.system != null) shelves += Shelf(if (shown.size == 1) "${t.title} · 1 game" else "${t.title} · ${shown.size} games", shown, grid = true)
+        if (grid) shelves += Shelf("My games · ${shown.size}", shown, grid = true)
+        else if (t.system == null && played.isNotEmpty()) shelves += Shelf("Recently played", played)
+        if (moments.isNotEmpty() && !grid) shelves += Shelf("Save states", emptyList(), moments)
+        if (grid) Unit
+        else if (t.system != null) shelves += Shelf(if (shown.size == 1) "${t.title} · 1 game" else "${t.title} · ${shown.size} games", shown, grid = true)
         else {
             for (s in tabs) if (s.system != null) shown.filter { it.system == s.system }.takeIf { it.isNotEmpty() }?.let { shelves += Shelf(s.title, it) }
         }
@@ -412,17 +427,20 @@ class MainActivity : Activity() {
         if (guide != null) return
         panel?.close(now = true)
         val g = current
-        val tabs = listOf(GuideTab("Game", "home") {
-            if (g != null) row(MenuItem("Play", null, "play") { closeGuide(); play(g) })
-            for (s in saves[g?.file].orEmpty()) row(MenuItem("Continue", s.label, "save") { closeGuide(); play(s.game, s.slot) })
+        val tabs = listOf(GuideTab("DualWield", "handheld") {
+            homePage(this@MainActivity, null, { closeGuide(); select(0) }, { closeGuide(); openAll() }) { closeGuide(); play(it) }
+        }, GuideTab("Party & chat", "friends") { friendRows(this@MainActivity, g?.let { "Want to play ${it.title} (${it.system.label})?" }) },
+        GuideTab("Game", "gamepad") {
+            if (g == null) { note("Choose a game in your library first."); return@GuideTab }
+            header(g)
+            row(MenuItem("Play", null, "play") { closeGuide(); play(g) })
+            for (s in saves[g.file].orEmpty()) row(MenuItem("Continue", s.label, "save") { closeGuide(); play(s.game, s.slot) })
             if (shown.size > 1) row(MenuItem("Surprise me", null, "shuffle") { closeGuide(); shuffle() })
-            row(MenuItem("Close", null, "back") { closeGuide() })
-        }, GuideTab("Friends", "friends") { friendRows(this@MainActivity, g?.let { "Want to play ${it.title} (${it.system.label})?" }) },
-        GuideTab("Settings", "gear") {
+        }, GuideTab("Account", "person") {
             row(MenuItem("All settings", null, "gear") { closeGuide(); settings(controller = true) })
             row(MenuItem("Controls", null, "remap") { closeGuide(); controlsMenu() })
         })
-        val v = PauseGuide(this, g, false, tabs, 0) { closeGuide() }
+        val v = PauseGuide(this, false, tabs, 0) { closeGuide() }
         guide = v
         root.addView(v, FrameLayout.LayoutParams(-1, -1))
         Frost.take(this) { f -> if (guide === v) v.behind(f, null) }

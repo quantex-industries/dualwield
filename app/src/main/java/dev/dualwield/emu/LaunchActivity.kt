@@ -65,6 +65,8 @@ class LaunchActivity : Activity() {
                 if (!Switch.available(a, second)) error("This build of DualWield has no ${sys.label} engine.")
                 if (!Switch.hasKeys(second) && file.extension.lowercase() !in setOf("nro", "nup", "nx")) error("${sys.label} games need the prod.keys dumped from your own console. Add them in DualWield > Settings.")
             }
+            // The same game may still be waiting in the background.
+            if (app == null && slot == 0 && running(a) == file) { a.runOnUiThread { show(a) }; return }
             val other = if (app != null) External.intent(a, sys, file) else null
             stopRunning(a)
             Store.played(a, file)
@@ -80,6 +82,14 @@ class LaunchActivity : Activity() {
             val opts = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()
             a.runOnUiThread { a.startActivity(i, opts) }
         }
+
+        /** The game that is running or paused in the background. */
+        fun running(c: Context): File? = if (gamePid(c) == null) null else runCatching { File(mark(c).readText()) }.getOrNull()
+        fun mark(c: Context) = File(c.filesDir, "running")
+
+        /** Brings the running game to the front as it was left. */
+        private fun show(a: Activity) = a.startActivity(Intent(a, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle())
 
         private fun gamePid(c: Context) = c.getSystemService(ActivityManager::class.java)
             .runningAppProcesses?.firstOrNull { it.processName == "${c.packageName}:game" }?.pid
