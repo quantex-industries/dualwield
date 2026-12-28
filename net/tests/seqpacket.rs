@@ -60,12 +60,12 @@ fn descriptor() {
     std::thread::sleep(Duration::from_secs(1));
     h.command(&json!({"do": "game_invite", "system": "nds", "title": "T", "sha": "0".repeat(64), "to": state(&a)["me"]["id"]}).to_string());
     until(&a, |s| s["invites"][0]["id"].is_string());
-    a.command(&json!({"do": "game_accept", "id": state(&a)["invites"][0]["id"]}).to_string());
+    a.command(&json!({"do": "game_accept", "id": state(&a)["invites"][0]["id"], "sha": "0".repeat(64)}).to_string());
     until(&a, |s| s["party"]["slot"] == 1);
 
     let (fh, fa) = (seqpacket::open(&h, 0).unwrap(), seqpacket::open(&a, 0).unwrap());
-    assert_eq!(ctrl(fh), json!({"type": "start", "slot": 0, "players": [0]}));
-    assert_eq!(ctrl(fa), json!({"type": "start", "slot": 1, "players": [0, 1]}));
+    assert_eq!(ctrl(fh), json!({"type": "start", "slot": 0, "players": 1}));
+    assert_eq!(ctrl(fa), json!({"type": "start", "slot": 1, "players": 2}));
     assert_eq!(ctrl(fh), json!({"type": "join", "slot": 1}));
     let full = vec![7u8; MAX_UNRELIABLE];
     send(fh, 255, 0, &full);

@@ -365,8 +365,32 @@ fn party_of_three_with_games() {
     a.cmd(json!({"do": "game_accept", "id": i["invite"]["id"], "sha": SHA}));
     h.wait("ready", |s| s["party"]["members"][1]["ready"] == true);
     assert_eq!(h.state()["party"]["members"][2]["ready"], false);
+    assert_eq!(h.state()["party"]["members"][2]["confirmed"], json!(null));
+    b.no_events();
+    assert!(b.n.attach(0).is_none(), "nobody plays without having accepted");
+    b.error("not_accepted");
 
     let r = rt();
+    r.block_on(async {
+        // the host's game waits until Bob has answered as well
+        let mut early = h.n.attach(0).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(1), early.rx.recv()).await.is_err());
+        let i = b.state()["invites"][0]["id"].clone();
+        b.cmd(json!({"do": "game_accept", "id": i}));
+        b.error("no_hash");
+        b.cmd(json!({"do": "decline", "id": i}));
+        assert_eq!(ctrl(&mut early).await, json!({"type": "start", "slot": 0, "players": 1}));
+        assert!(b.n.attach(0).is_none(), "declined");
+        drop(early);
+    });
+    // again, and now everybody accepts
+    a.wait("no game", |s| s["party"]["game"].is_null());
+    h.cmd(game(None));
+    for t in [&a, &b] {
+        let s = t.wait("invite", |s| s["invites"][0]["kind"] == "game");
+        t.cmd(json!({"do": "game_accept", "id": s["invites"][0]["id"], "system": "nds", "sha": SHA}));
+    }
+    h.wait("all confirmed", |s| s["party"]["members"].as_array().unwrap().iter().all(|m| m["confirmed"] == true));
     r.block_on(async {
         // Ann opens her game before the host does and has to wait for it
         let mut pa = a.n.attach(0).unwrap();
@@ -375,9 +399,9 @@ fn party_of_three_with_games() {
         assert_eq!(ctrl(&mut ph).await["type"], "start");
         let st = ctrl(&mut pa).await;
         assert_eq!((&st["type"], &st["slot"]), (&json!("start"), &json!(1)));
-        assert_eq!(st["players"], json!([0, 1]));
+        assert_eq!(st["players"], 2);
         let mut pb = b.n.attach(0).unwrap();
-        assert_eq!(ctrl(&mut pb).await, json!({"type": "start", "slot": 2, "players": [0, 1, 2]}));
+        assert_eq!(ctrl(&mut pb).await, json!({"type": "start", "slot": 2, "players": 3}));
         for p in [&mut ph, &mut pa] {
             loop {
                 let c = ctrl(p).await;
@@ -397,8 +421,13 @@ fn party_of_three_with_games() {
         assert_eq!(next(&mut pb, false).await, (1, 0, b"from ann".to_vec()));
         pb.tx.send(&msg(1, 0, &full)).await;
         assert_eq!(next(&mut pa, false).await, (2, 0, full.clone()));
-        // wrong ones are dropped: control from a game, own slot, nobody's slot, too big, too short
-        for m in [msg(255, CTRL, b"{\"type\":\"end\"}"), msg(1, 0, b"me"), msg(9, 0, b"x"), msg(255, 0, &[0; 1201]), msg(255, 1, &vec![0; MAX_RELIABLE + 1]), vec![], vec![1]] {
+        // the other flags pass, the control flag does not
+        pa.tx.send(&msg(0, 0xf0 | CTRL, b"flags")).await;
+        assert_eq!(next(&mut ph, false).await, (1, 0xf0, b"flags".to_vec()));
+        pa.tx.send(&msg(0, 0x80 | CTRL | RELIABLE, b"flags")).await;
+        assert_eq!(next(&mut ph, false).await, (1, 0x80 | RELIABLE, b"flags".to_vec()));
+        // wrong ones are dropped: own slot, nobody's slot, too big, too short
+        for m in [msg(1, 0, b"me"), msg(9, 0, b"x"), msg(255, 0, &[0; 1201]), msg(255, 1, &vec![0; MAX_RELIABLE + 1]), vec![], vec![1]] {
             assert!(pa.tx.send(&m).await);
         }
         // reliable: order and content, big ones, two senders at once

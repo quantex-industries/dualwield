@@ -72,6 +72,8 @@ struct Member {
     name: String,
     slot: u8,
     ready: bool,
+    /// answer to the current game: same file and accepted, declined, or nothing yet
+    confirmed: Option<bool>,
     ping: Option<u32>,
     lost: Option<Instant>,
 }
@@ -91,6 +93,8 @@ struct Joining {
     pid: String,
     host: EndpointId,
     ready: bool,
+    /// a game that was accepted together with the invite
+    game: Option<Game>,
     until: Instant,
 }
 
@@ -110,7 +114,7 @@ struct Sess {
     out: ByteTx,
     slot: u8,
     players: BTreeSet<u8>,
-    /// member: epoch of the link to the host, known once started
+    /// epoch of the link to the host (0 for the host itself), known once started
     epoch: Option<u32>,
     nonce: u32,
 }
@@ -850,6 +854,22 @@ impl Core {
                     }
                 }
             }
+            Msg::GameAnswer { sid, yes, system, sha } => {
+                if !s.hosting(&self.me) {
+                    return;
+                }
+                let Some(p) = &mut s.party else { return };
+                let Some(g) = p.game.as_ref().filter(|g| g.sid == sid) else { return };
+                let yes = yes && g.system == system && g.sha == sha;
+                let Some(m) = p.members.iter_mut().find(|m| m.id == id) else { return };
+                m.confirmed = Some(yes);
+                m.ready = yes;
+                let slot = m.slot;
+                if !yes {
+                    self.drop_slot(s, slot, None);
+                }
+                self.send_party(s);
+            }
             Msg::GameAttach { sid, ch, n } => {
                 if ch < 2 && s.hosting(&self.me) {
                     self.member_attaches(s, id, sid, ch, n);
@@ -874,8 +894,7 @@ impl Core {
                     g.players = players.iter().copied().collect();
                     g.players.insert(slot);
                     g.players.insert(0);
-                    let c = control(json!({"type": "start", "slot": slot, "players": g.players}));
-                    g.out.try_push(c, 0);
+                    send_start(g);
                 }
             }
             Msg::GameJoin { ch, slot } if from_host && slot < MAX_PARTY as u8 => {
@@ -967,7 +986,7 @@ impl Core {
     // ---- party ----
 
     fn party_create(&self, s: &mut Inner) {
-        let me = Member { id: self.me, name: s.name.clone(), slot: 0, ready: true, ping: Some(0), lost: None };
+        let me = Member { id: self.me, name: s.name.clone(), slot: 0, ready: true, confirmed: Some(true), ping: Some(0), lost: None };
         s.chats.remove("party");
         s.party = Some(Party {
             pid: HEXLOWER.encode(&random::<16>()),
@@ -987,11 +1006,12 @@ impl Core {
         let members: Vec<_> = p
             .members
             .iter()
-            .map(|m| MemberInfo { id: hex(&m.id), name: m.name.clone(), slot: m.slot, ready: m.ready, ping: m.ping })
+            .map(|m| MemberInfo { id: hex(&m.id), name: m.name.clone(), slot: m.slot, ready: m.ready, confirmed: m.confirmed, ping: m.ping })
             .collect();
         for m in p.members.iter().filter(|m| m.id != self.me && m.lost.is_none()) {
             s.send(&m.id, Msg::PartyState { pid: p.pid.clone(), members: members.clone(), game: p.game.clone() });
         }
+        self.start_games(s);
         self.changed();
     }
 
@@ -1005,7 +1025,7 @@ impl Core {
                     m.ready = ready;
                     None
                 } else if let Some(slot) = (1..MAX_PARTY as u8).find(|n| p.members.iter().all(|m| m.slot != *n)) {
-                    p.members.push(Member { id, name, slot, ready, ping: None, lost: None });
+                    p.members.push(Member { id, name, slot, ready, confirmed: None, ping: None, lost: None });
                     None
                 } else {
                     Some("full")
@@ -1045,25 +1065,34 @@ impl Core {
             if i.slot >= MAX_PARTY as u8 || members.iter().any(|m| m.slot == i.slot || m.id == id) || (i.slot == 0) != (id == from) {
                 return;
             }
-            members.push(Member { id, name: clean_name(&i.name), slot: i.slot, ready: i.ready, ping: i.ping.map(|p| p.min(9999)), lost: None });
+            members.push(Member { id, name: clean_name(&i.name), slot: i.slot, ready: i.ready, confirmed: i.confirmed, ping: i.ping.map(|p| p.min(9999)), lost: None });
         }
         if !members.iter().any(|m| m.id == self.me) {
             return;
         }
         let game = game.and_then(Game::clean);
+        let mut accepted = None;
         if joining {
+            accepted = s.joining.take().and_then(|j| j.game).filter(|a| Some(a) == game.as_ref());
             self.leave_party(s, true);
             s.chats.remove("party");
-            s.joining = None;
             s.invites.retain(|i| i.pid != pid);
         }
-        let ready = members.iter().any(|m| m.id == self.me && m.ready);
         let old = s.party.as_ref().and_then(|p| p.game.clone());
+        let same = old.as_ref().map(|g| g.sid) == game.as_ref().map(|g| g.sid);
+        // our own answer counts here at once, not only when the host has repeated it
+        let known = s.party.as_ref().filter(|_| same).and_then(|p| p.members.iter().find(|m| m.id == self.me)?.confirmed);
+        if let Some(m) = members.iter_mut().find(|m| m.id == self.me) {
+            m.confirmed = m.confirmed.or(known);
+        }
+        let answered = members.iter().any(|m| m.id == self.me && m.confirmed.is_some());
         s.party = Some(Party { pid: pid.clone(), host: from, members, game: game.clone(), attached: HashMap::new(), banned: HashSet::new(), lost: None });
-        if old.as_ref().map(|g| g.sid) != game.as_ref().map(|g| g.sid) {
+        if !same {
             self.end_games(s);
             s.invites.retain(|i| i.pid != pid);
-            if game.is_some() && !ready {
+            if accepted.is_some() {
+                self.answer_game(s, true);
+            } else if game.is_some() && !answered {
                 self.add_invite(s, from, pid, game, true);
             }
         }
@@ -1081,6 +1110,15 @@ impl Core {
         s.invites.push(i);
         self.changed();
     }
+    /// Member: tells the host whether we play. The hash is that of our own file, compared before.
+    fn answer_game(&self, s: &mut Inner, yes: bool) {
+        let me = self.me;
+        let Some(p) = &mut s.party else { return };
+        let Some(g) = p.game.clone() else { return };
+        p.members.iter_mut().filter(|m| m.id == me).for_each(|m| m.confirmed = Some(yes));
+        let host = p.host;
+        s.send(&host, Msg::GameAnswer { sid: g.sid, yes, system: g.system, sha: g.sha });
+    }
     fn invite_json(s: &Inner, i: &Invite) -> Value {
         let mut v = json!({"id": i.id, "from": hex(&i.from), "name": s.friends.get(&i.from), "kind": if i.game.is_some() { "game" } else { "party" }});
         if let Some(g) = &i.game {
@@ -1091,7 +1129,7 @@ impl Core {
         v
     }
 
-    fn join(&self, s: &mut Inner, host: EndpointId, pid: String, ready: bool) -> Result<(), &'static str> {
+    fn join(&self, s: &mut Inner, host: EndpointId, pid: String, game: Option<Game>) -> Result<(), &'static str> {
         if s.net.is_none() {
             return Err("off");
         }
@@ -1104,7 +1142,8 @@ impl Core {
         if s.party.as_ref().is_some_and(|p| p.pid == pid) {
             return Ok(());
         }
-        s.joining = Some(Joining { pid: pid.clone(), host, ready, until: Instant::now() + Duration::from_secs(30) });
+        let ready = game.is_some();
+        s.joining = Some(Joining { pid: pid.clone(), host, ready, game, until: Instant::now() + Duration::from_secs(30) });
         if !s.send(&host, Msg::PartyJoin { pid, ready }) {
             s.dial_soon(host); // joins as soon as the connection is there
             self.dial_now.notify_one();
@@ -1137,9 +1176,14 @@ impl Core {
     pub(crate) fn attach(self: &Arc<Self>, ch: u8) -> Option<GamePort> {
         let mut guard = self.lock();
         let s = &mut *guard;
+        let answer = s.party.as_ref().and_then(|p| p.members.iter().find(|m| m.id == self.me)?.confirmed);
         let ok = ch < 2 && s.net.is_some() && s.party.as_ref().is_some_and(|p| p.game.is_some() && p.lost.is_none());
         if !ok {
             self.error("no_game", "There is no party with a game");
+            return None;
+        }
+        if answer != Some(true) {
+            self.error("not_accepted", "Accept the game invite first");
             return None;
         }
         if s.games.contains_key(&ch) {
@@ -1148,39 +1192,52 @@ impl Core {
         let (out, rx) = byte_queue();
         let gen = s.next();
         let nonce = random_u32();
-        let mut sess = Sess { gen, out, slot: 0, players: BTreeSet::new(), epoch: None, nonce };
-        let me = self.me;
-        let hosting = s.hosting(&me);
+        s.games.insert(ch, Sess { gen, out, slot: 0, players: BTreeSet::new(), epoch: None, nonce });
+        let hosting = s.hosting(&self.me);
         let p = s.party.as_mut()?;
-        let mut tell = vec![];
         if hosting {
-            let waiting = p.attached.entry(ch).or_default();
-            waiting.insert(0, 0);
-            sess.players = waiting.keys().copied().collect();
-            sess.epoch = Some(0);
-            sess.out.try_push(control(json!({"type": "start", "slot": 0, "players": sess.players})), 0);
-            for (slot, epoch) in waiting.iter().filter(|w| *w.0 != 0) {
-                if let Some(m) = p.members.iter().find(|m| m.slot == *slot) {
-                    // while a member waits, its nonce is kept where the epoch goes
-                    let players = sess.players.iter().copied().collect();
-                    tell.push((m.id, Msg::GameStart { ch, n: *epoch, epoch: *epoch, slot: *slot, players }));
+            p.attached.entry(ch).or_default().insert(0, 0);
+            self.start_games(s);
+        } else {
+            let (host, sid) = (p.host, p.game.as_ref()?.sid);
+            s.send(&host, Msg::GameAttach { sid, ch, n: nonce });
+        }
+        Some(GamePort { tx: GameTx { core: self.clone(), ch, gen, num: std::sync::atomic::AtomicU16::new(0) }, rx: GameRx(rx) })
+    }
+
+    /// Host: starts what our own game waits for, as soon as every member who is here has answered the invite.
+    fn start_games(&self, s: &mut Inner) {
+        if !s.hosting(&self.me) {
+            return;
+        }
+        let Some(p) = &s.party else { return };
+        if p.game.is_none() || p.members.iter().any(|m| m.lost.is_none() && m.confirmed.is_none()) {
+            return;
+        }
+        let mut tell = vec![];
+        for (ch, g) in s.games.iter_mut().filter(|g| g.1.epoch.is_none()) {
+            let Some(on) = p.attached.get(ch) else { continue };
+            g.epoch = Some(0);
+            g.players = on.keys().copied().collect();
+            send_start(g);
+            let players: Vec<u8> = g.players.iter().copied().collect();
+            for m in p.members.iter().filter(|m| m.slot != 0) {
+                if let Some(e) = on.get(&m.slot) {
+                    tell.push((m.id, Msg::GameStart { ch: *ch, n: *e, epoch: *e, slot: m.slot, players: players.clone() }));
                 }
             }
-        } else {
-            tell.push((p.host, Msg::GameAttach { sid: p.game.as_ref()?.sid, ch, n: nonce }));
         }
-        s.games.insert(ch, sess);
         for (id, m) in tell {
             s.send(&id, m);
         }
-        Some(GamePort { tx: GameTx { core: self.clone(), ch, gen, num: std::sync::atomic::AtomicU16::new(0) }, rx: GameRx(rx) })
     }
 
     /// Host: a member opened its game channel. The nonce it chose also serves as the epoch of this link.
     fn member_attaches(&self, s: &mut Inner, id: EndpointId, sid: u32, ch: u8, n: u32) {
         let Some(p) = &s.party else { return };
         let Some(slot) = p.members.iter().find(|m| m.id == id).map(|m| m.slot) else { return };
-        if p.game.as_ref().map(|g| g.sid) != Some(sid) {
+        let agreed = p.members.iter().any(|m| m.id == id && m.confirmed == Some(true));
+        if p.game.as_ref().map(|g| g.sid) != Some(sid) || !agreed {
             s.send(&id, Msg::GameEnd { ch });
             return;
         }
@@ -1188,7 +1245,8 @@ impl Core {
         let Some(p) = &mut s.party else { return };
         let on = p.attached.entry(ch).or_default();
         on.insert(slot, n);
-        let Some(g) = s.games.get_mut(&ch) else { return }; // waits for the host's own game
+        // waits for the host's own game, or for the answers of the others
+        let Some(g) = s.games.get_mut(&ch).filter(|g| g.epoch.is_some()) else { return };
         g.players.insert(slot);
         g.out.try_push(control(json!({"type": "join", "slot": slot})), 0);
         let players: Vec<u8> = g.players.iter().copied().collect();
@@ -1289,10 +1347,10 @@ impl Core {
         Some(((src != 0 && (addr == 255 || addr == 0)).then_some(src), to))
     }
 
-    fn unreliable(&self, s: &Inner, ch: u8, to: &[(EndpointId, u32, u8)], num: u16, data: &[u8]) {
+    fn unreliable(&self, s: &Inner, ch: u8, to: &[(EndpointId, u32, u8)], flags: u8, num: u16, data: &[u8]) {
         for (id, epoch, addr) in to {
             if let Some(p) = s.peers.get(id) {
-                for d in datagrams(p.conn.max_datagram_size().unwrap_or(0), ch, *epoch, *addr, num, data) {
+                for d in datagrams(p.conn.max_datagram_size().unwrap_or(0), ch, *epoch, *addr, flags, num, data) {
                     let _ = p.conn.send_datagram(d);
                 }
             }
@@ -1305,16 +1363,18 @@ impl Core {
             return;
         }
         let Some((own, to)) = self.route(&s, p.ch, Some(id), |e| e as u8 == p.epoch, p.addr) else { return };
+        // only we send control messages, and how a packet came decides whether it counts as reliable
+        let flags = p.flags & !(CTRL | RELIABLE);
         if let (Some(src), Some(g)) = (own, s.games.get(&p.ch)) {
             // a full queue loses unreliable packets first
-            g.out.try_push(app_packet(src, 0, &p.data), 1 << 20);
+            g.out.try_push(app_packet(src, flags, &p.data), 1 << 20);
         }
         let num = random_u32() as u16;
-        self.unreliable(&s, p.ch, &to, num, &p.data);
+        self.unreliable(&s, p.ch, &to, flags, num, &p.data);
     }
 
     /// Reliable packets to peers: one after the other, waiting for slow ones and giving them up in the end.
-    async fn reliable(self: &Arc<Self>, ch: u8, to: Vec<(EndpointId, u32, u8)>, data: &[u8]) {
+    async fn reliable(self: &Arc<Self>, ch: u8, to: Vec<(EndpointId, u32, u8)>, flags: u8, data: &[u8]) {
         for (id, epoch, addr) in to {
             let q = {
                 let mut s = self.lock();
@@ -1329,9 +1389,9 @@ impl Core {
                     })
                     .clone()
             };
-            let mut b = BytesMut::with_capacity(5 + data.len());
-            b.put_u32_le(1 + data.len() as u32);
-            b.put_u8(addr);
+            let mut b = BytesMut::with_capacity(6 + data.len());
+            b.put_u32_le(2 + data.len() as u32);
+            b.put_slice(&[addr, flags]);
             b.put_slice(data);
             if !q.push(b.freeze(), PATIENCE).await {
                 let mut s = self.lock();
@@ -1376,8 +1436,11 @@ impl Core {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        while let Some(b) = read_raw(&mut rx, 1 + MAX_RELIABLE).await {
-            let (addr, data) = (b[0], &b[1..]);
+        while let Some(b) = read_raw(&mut rx, 2 + MAX_RELIABLE).await {
+            if b.len() < 2 {
+                return;
+            }
+            let (addr, flags, data) = (b[0], (b[1] & !CTRL) | RELIABLE, &b[2..]);
             let (own, to) = {
                 let s = self.lock();
                 if s.peers.get(&id).is_none_or(|p| p.gen != gen) {
@@ -1387,14 +1450,14 @@ impl Core {
                 (own.and_then(|src| s.games.get(&ch).map(|g| (src, g.gen, g.out.clone()))), to)
             };
             if let Some((src, g, out)) = own {
-                if !out.push(app_packet(src, RELIABLE, data), PATIENCE).await {
+                if !out.push(app_packet(src, flags, data), PATIENCE).await {
                     drop(out);
                     self.detach(ch, g);
                     return;
                 }
             }
             if !to.is_empty() {
-                self.reliable(ch, to, data).await;
+                self.reliable(ch, to, flags, data).await;
             }
         }
     }
@@ -1416,9 +1479,14 @@ impl Core {
                     self.chat_status(s, &with, k.1, "not_delivered");
                 }
             }
-            let before = s.invites.len();
-            s.invites.retain(|i| i.at.elapsed() < Duration::from_secs(600));
-            if s.invites.len() != before {
+            let old: Vec<_> = s.invites.iter().filter(|i| i.at.elapsed() > Duration::from_secs(600)).map(|i| (i.id.clone(), i.inside)).collect();
+            for (id, inside) in &old {
+                s.invites.retain(|i| i.id != *id);
+                if *inside {
+                    self.answer_game(s, false);
+                }
+            }
+            if !old.is_empty() {
                 self.changed();
             }
             if s.joining.as_ref().is_some_and(|j| j.until < now) {
@@ -1499,7 +1567,7 @@ impl Core {
                 "id": p.pid, "host": hex(&p.host), "hosting": p.host == self.me, "ticket": t, "link": format!("dualwield://party/{t}"),
                 "connected": p.lost.is_none(),
                 "slot": p.members.iter().find(|m| m.id == self.me).map(|m| m.slot),
-                "members": p.members.iter().map(|m| json!({"id": hex(&m.id), "name": m.name, "slot": m.slot, "ready": m.ready, "ping": m.ping, "connected": m.lost.is_none()})).collect::<Vec<_>>(),
+                "members": p.members.iter().map(|m| json!({"id": hex(&m.id), "name": m.name, "slot": m.slot, "ready": m.ready, "confirmed": m.confirmed, "ping": m.ping, "connected": m.lost.is_none()})).collect::<Vec<_>>(),
                 "game": p.game.as_ref().map(|g| json!({"system": g.system, "title": g.title, "sha": g.sha})),
             })
         });
@@ -1597,7 +1665,9 @@ impl Core {
             }
             "decline" => {
                 if let Some(i) = s.invites.iter().position(|i| i.id == str("id")) {
-                    s.invites.remove(i);
+                    if s.invites.remove(i).inside {
+                        self.answer_game(s, false);
+                    }
                 } else {
                     let id = from_hex(str("id")).ok_or("unknown_request")?;
                     let before = s.requests.len();
@@ -1657,14 +1727,14 @@ impl Core {
                 self.invite(s, vec![id])?;
             }
             "party_accept" => {
-                let (host, pid, ready) = if let Some(i) = s.invites.iter().find(|i| i.id == str("id")) {
-                    (i.from, i.pid.clone(), false)
+                let (host, pid) = if let Some(i) = s.invites.iter().find(|i| i.id == str("id")) {
+                    (i.from, i.pid.clone())
                 } else if let Some((h, p)) = from_ticket(str("ticket")) {
-                    (h, p, false)
+                    (h, p)
                 } else {
                     return Err("unknown_invite");
                 };
-                self.join(s, host, pid, ready)?;
+                self.join(s, host, pid, None)?;
             }
             "party_leave" => {
                 s.joining = None;
@@ -1697,7 +1767,10 @@ impl Core {
                 if let Some(p) = &mut s.party {
                     p.game = Some(game);
                     p.attached.clear();
-                    p.members.iter_mut().for_each(|m| m.ready = m.slot == 0);
+                    p.members.iter_mut().for_each(|m| {
+                        m.ready = m.slot == 0;
+                        m.confirmed = (m.slot == 0).then_some(true);
+                    });
                 }
                 self.send_party(s);
                 self.invite(s, to)?;
@@ -1720,15 +1793,18 @@ impl Core {
             "game_accept" => {
                 let i = s.invites.iter().find(|i| i.id == str("id")).ok_or("unknown_invite")?;
                 let g = i.game.as_ref().ok_or("unknown_invite")?;
-                if !str("sha").is_empty() && !str("sha").eq_ignore_ascii_case(&g.sha) {
+                if str("sha").is_empty() {
+                    return Err("no_hash");
+                }
+                if !str("sha").eq_ignore_ascii_case(&g.sha) || !(str("system").is_empty() || str("system") == g.system) {
                     return Err("other_game");
                 }
-                let (from, pid, inside, id) = (i.from, i.pid.clone(), i.inside, i.id.clone());
+                let (from, pid, inside, id, game) = (i.from, i.pid.clone(), i.inside, i.id.clone(), g.clone());
                 if inside {
                     s.invites.retain(|i| i.id != id);
-                    s.send(&from, Msg::Ready { pid, ready: true });
+                    self.answer_game(s, true);
                 } else {
-                    self.join(s, from, pid, true)?;
+                    self.join(s, from, pid, Some(game))?;
                 }
             }
             "ready" => {
@@ -1791,6 +1867,15 @@ impl Core {
     }
 }
 
+/// "players" is a number: the slots 0 to players-1 are here. With a gap in the row the rest follows as "join".
+fn send_start(g: &Sess) {
+    let row = (0..MAX_PARTY as u8).take_while(|n| g.players.contains(n)).count() as u8;
+    g.out.try_push(control(json!({"type": "start", "slot": g.slot, "players": row})), 0);
+    for n in g.players.iter().filter(|n| **n >= row && **n != g.slot) {
+        g.out.try_push(control(json!({"type": "join", "slot": n})), 0);
+    }
+}
+
 fn app_packet(slot: u8, flags: u8, data: &[u8]) -> Bytes {
     let mut b = BytesMut::with_capacity(2 + data.len());
     b.put_slice(&[slot, flags]);
@@ -1837,10 +1922,12 @@ impl GameTx {
     }
     /// Takes one message of the game. False when the session is over. Waits when reliable packets pile up.
     pub async fn send(&self, m: &[u8]) -> bool {
-        if m.len() < 2 || m[1] & CTRL != 0 {
-            return true; // control messages only come from the service
+        if m.len() < 2 {
+            return true;
         }
-        let (addr, rel, data) = (m[0], m[1] & RELIABLE != 0, &m[2..]);
+        // control messages only come from the service
+        let (addr, flags, data) = (m[0], m[1] & !CTRL, &m[2..]);
+        let rel = flags & RELIABLE != 0;
         if data.len() > if rel { MAX_RELIABLE } else { MAX_UNRELIABLE } {
             self.too_big();
             return true;
@@ -1853,12 +1940,12 @@ impl GameTx {
             let Some((_, to)) = self.core.route(&s, self.ch, None, |_| true, addr) else { return true };
             if !rel {
                 let n = self.num.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.core.unreliable(&s, self.ch, &to, n, data);
+                self.core.unreliable(&s, self.ch, &to, flags, n, data);
                 return true;
             }
             to
         };
-        self.core.reliable(self.ch, to, data).await;
+        self.core.reliable(self.ch, to, flags, data).await;
         true
     }
 }
@@ -1947,6 +2034,7 @@ impl Node {
                 "other_game" => "Your game file is not the same as the host's",
                 "too_many" => "The friend list is full",
                 "in_party" => "You are already in a party",
+                "no_hash" => "The hash of your own game file is missing",
                 "own_party" => "This is your own party",
                 "no_party" => "You are not in a party",
                 "unknown_invite" => "This invite is no longer valid",
@@ -1969,6 +2057,11 @@ impl Node {
     }
     pub fn attach(&self, ch: u8) -> Option<GamePort> {
         let h = self.handle()?;
+        // the game is often opened right after the invite was accepted, before the host has answered
+        let t = Instant::now();
+        while self.core.lock().joining.is_some() && t.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _rt = h.enter();
         self.core.attach(ch)
     }

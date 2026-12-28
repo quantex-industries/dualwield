@@ -52,6 +52,8 @@ pub struct MemberInfo {
     pub name: String,
     pub slot: u8,
     pub ready: bool,
+    /// has the same game and wants to play: yes, no, or no answer yet
+    pub confirmed: Option<bool>,
     pub ping: Option<u32>,
 }
 
@@ -70,6 +72,8 @@ pub enum Msg {
     PartyLeave { pid: String },
     PartyEnd { pid: String },
     Ready { pid: String, ready: bool },
+    /// The answer to a game invite. Yes needs the hash of the own file.
+    GameAnswer { sid: u32, yes: bool, system: String, sha: String },
     GameAttach { sid: u32, ch: u8, n: u32 },
     GameDetach { ch: u8 },
     GameStart { ch: u8, n: u32, epoch: u32, slot: u8, players: Vec<u8> },
@@ -129,14 +133,14 @@ pub fn clean_name(s: &str) -> String {
     }
 }
 
-// Game datagrams: kind (0 whole, 1 first half, 2 second half), channel, link epoch (low byte), slot, number (2), payload.
+// Game datagrams: kind (0 whole, 1 first half, 2 second half), channel, link epoch (low byte), slot, flags, number (2), payload.
 // A packet of 1200 bytes does not fit a QUIC datagram on a path with the smallest MTU, so it may travel in two.
-const DG_HEAD: usize = 6;
+const DG_HEAD: usize = 7;
 
-pub fn datagrams(max: usize, ch: u8, epoch: u32, addr: u8, num: u16, data: &[u8]) -> Vec<Bytes> {
+pub fn datagrams(max: usize, ch: u8, epoch: u32, addr: u8, flags: u8, num: u16, data: &[u8]) -> Vec<Bytes> {
     let one = |kind: u8, d: &[u8]| {
         let mut b = BytesMut::with_capacity(DG_HEAD + d.len());
-        b.put_slice(&[kind, ch, epoch as u8, addr]);
+        b.put_slice(&[kind, ch, epoch as u8, addr, flags]);
         b.put_u16_le(num);
         b.put_slice(d);
         b.freeze()
@@ -155,19 +159,20 @@ pub struct Packet {
     pub ch: u8,
     pub epoch: u8,
     pub addr: u8,
+    pub flags: u8,
     pub data: Bytes,
 }
 
 /// Puts halves together again; remembers a few unfinished packets only.
 #[derive(Default)]
-pub struct Joiner(VecDeque<(u8, [u8; 5], Bytes)>);
+pub struct Joiner(VecDeque<(u8, [u8; 6], Bytes)>);
 impl Joiner {
     pub fn take(&mut self, d: Bytes) -> Option<Packet> {
         if d.len() < DG_HEAD || d.len() > DG_HEAD + MAX_UNRELIABLE {
             return None;
         }
         let kind = d[0];
-        let key: [u8; 5] = d[1..6].try_into().ok()?;
+        let key: [u8; 6] = d[1..7].try_into().ok()?;
         let body = d.slice(DG_HEAD..);
         let data = match kind {
             0 => body,
@@ -189,7 +194,7 @@ impl Joiner {
             }
             _ => return None,
         };
-        Some(Packet { ch: key[0], epoch: key[1], addr: key[2], data })
+        Some(Packet { ch: key[0], epoch: key[1], addr: key[2], flags: key[3], data })
     }
 }
 
@@ -208,15 +213,15 @@ mod tests {
     fn halves() {
         let data: Vec<u8> = (0..1200).map(|i| i as u8).collect();
         let mut j = Joiner::default();
-        let p = datagrams(1162, 1, 7, 3, 9, &data);
+        let p = datagrams(1162, 1, 7, 3, 4, 9, &data);
         assert_eq!(p.len(), 2);
         assert!(j.take(p[1].clone()).is_none());
         let r = j.take(p[0].clone()).unwrap();
-        assert_eq!((r.ch, r.epoch, r.addr, &r.data[..]), (1, 7, 3, &data[..]));
-        assert_eq!(datagrams(1300, 1, 7, 3, 9, &data).len(), 1);
+        assert_eq!((r.ch, r.epoch, r.addr, r.flags, &r.data[..]), (1, 7, 3, 4, &data[..]));
+        assert_eq!(datagrams(1300, 1, 7, 3, 4, 9, &data).len(), 1);
         // a lost half must not mix with the next packet
         assert!(j.take(p[0].clone()).is_none());
-        assert!(j.take(datagrams(1162, 1, 7, 3, 10, &data)[1].clone()).is_none());
+        assert!(j.take(datagrams(1162, 1, 7, 3, 4, 10, &data)[1].clone()).is_none());
     }
 
     #[test]
