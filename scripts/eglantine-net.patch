@@ -1,0 +1,30 @@
+--- a/src/network/packet.h
++++ b/src/network/packet.h
+@@ -78,6 +78,12 @@
+ Packet& Packet::Read(std::vector<T>& out_data) {
+     u32 size = 0;
+     Read(size);
++    // An element takes at least one byte, so a larger number is a lie
++    if (!is_valid || size > data.size() - read_pos) {
++        is_valid = false;
++        out_data.clear();
++        return *this;
++    }
+     out_data.resize(size);
+ 
+     for (std::size_t i = 0; i < out_data.size(); ++i) {
+--- a/src/network/room_member.cpp
++++ b/src/network/room_member.cpp
+@@ -256,8 +256,11 @@
+     room_information.preferred_game = info.preferred_game;
+     room_information.host_username = info.host_username;
+ 
+-    u32 num_members;
++    u32 num_members{};
+     packet.Read(num_members);
++    if (!packet || num_members > MaxConcurrentConnections) {
++        return;
++    }
+     member_information.resize(num_members);
+ 
+     for (auto& member : member_information) {

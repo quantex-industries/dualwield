@@ -1,0 +1,72 @@
+--- a/src/core/hle/service/ldn/lan_discovery.cpp
++++ b/src/core/hle/service/ldn/lan_discovery.cpp
+@@ -490,6 +490,9 @@
+     case Network::LDNPacketType::ScanResp: {
+         LOG_INFO(Frontend, "ScanResp packet received!");
+ 
++        if (packet.data.size() != sizeof(NetworkInfo)) {
++            break;
++        }
+         NetworkInfo info{};
+         std::memcpy(&info, packet.data.data(), sizeof(NetworkInfo));
+         scan_results.insert({info.common.bssid, info});
+@@ -499,6 +502,9 @@
+     case Network::LDNPacketType::Connect: {
+         LOG_INFO(Frontend, "Connect packet received!");
+ 
++        if (packet.data.size() != sizeof(NodeInfo)) {
++            break;
++        }
+         NodeInfo info{};
+         std::memcpy(&info, packet.data.data(), sizeof(NodeInfo));
+ 
+@@ -523,6 +529,9 @@
+             std::remove(connected_clients.begin(), connected_clients.end(), packet.local_ip),
+             connected_clients.end());
+ 
++        if (packet.data.size() != sizeof(NodeInfo)) {
++            break;
++        }
+         NodeInfo info{};
+         std::memcpy(&info, packet.data.data(), sizeof(NodeInfo));
+ 
+@@ -544,6 +553,9 @@
+     case Network::LDNPacketType::SyncNetwork: {
+         if (state == State::StationOpened || state == State::StationConnected) {
+             LOG_INFO(Frontend, "SyncNetwork packet received!");
++            if (packet.data.size() != sizeof(NetworkInfo)) {
++                break;
++            }
+             NetworkInfo info{};
+             std::memcpy(&info, packet.data.data(), sizeof(NetworkInfo));
+ 
+--- a/src/network/packet.h
++++ b/src/network/packet.h
+@@ -121,6 +121,12 @@
+     // First extract the size
+     u32 size = 0;
+     Read(size);
++    // An element takes at least one byte, so a larger number is a lie
++    if (!is_valid || size > data.size() - read_pos) {
++        is_valid = false;
++        out_data.clear();
++        return *this;
++    }
+     out_data.resize(size);
+ 
+     // Then extract the data
+--- a/src/network/room_member.cpp
++++ b/src/network/room_member.cpp
+@@ -312,8 +312,11 @@
+     room_information.preferred_game = info.preferred_game;
+     room_information.host_username = info.host_username;
+ 
+-    u32 num_members;
++    u32 num_members{};
+     packet.Read(num_members);
++    if (!packet || num_members > MaxConcurrentConnections) {
++        return;
++    }
+     member_information.resize(num_members);
+ 
+     for (auto& member : member_information) {

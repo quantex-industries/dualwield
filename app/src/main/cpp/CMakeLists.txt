@@ -14,3 +14,8 @@ if (ANDROID_ABI STREQUAL "arm64-v8a")
     add_subdirectory(third_party/libadrenotools)
     target_link_libraries(dualwield adrenotools)
 endif()
+
+# UDP tunnel for engines with network code of their own
+add_library(dwtunnel SHARED net/tunnel.cpp net/tunnel_jni.cpp)
+target_compile_options(dwtunnel PRIVATE -O2 -Wall -Wextra)
+target_link_options(dwtunnel PRIVATE -Wl,-z,max-page-size=16384)

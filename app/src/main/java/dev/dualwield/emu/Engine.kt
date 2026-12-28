@@ -8,6 +8,7 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.Surface
 import android.widget.EditText
+import dev.dualwield.emu.net.RoomLink
 import org.yuzu.yuzu_emu.EngineLibrary
 import org.yuzu.yuzu_emu.NativeLibrary
 import org.yuzu.yuzu_emu.features.input.NativeInput
@@ -73,6 +74,8 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
     @Volatile private var next = -1
     private val ended = CountDownLatch(1)
     private val axes = FloatArray(4)
+    /** Set before [play] when friends take part. */
+    var link: RoomLink? = null
 
     /** Blocks until the game ends. */
     fun play(game: File, title: String, driverDir: String, driverName: String) {
@@ -106,6 +109,7 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
         version = GameMetadata.getVersion(game.path, false)
         Logs.add("Title $id, version $version")
         if (id.isNotEmpty()) SwitchMods.remember(id, title)
+        link?.let { if (!it.open(if (second) "eglantine" else "eden", title, id)) event(GameActivity.EV_MESSAGE, "${it.problem} The game starts without them.") }
         NativeLibrary.initializeGpuDriver(libs, driverDir, driverName, "")
         lock.withLock {
             while (!stopping && surface() == null) changed.await()
@@ -125,6 +129,7 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
             program = next
         }
         ended.countDown()
+        link?.close()
         if (!stopping && !failed) event(GameActivity.EV_CORE_EXIT, "")
     }
 

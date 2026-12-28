@@ -1,0 +1,70 @@
+--- a/native/net/lan.c
++++ b/native/net/lan.c
+@@ -100,14 +100,15 @@
+     setsockopt(g_lan.fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+     const int buf = 1 << 20;
+     setsockopt(g_lan.fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+-    struct sockaddr_in me = { .sin_family = AF_INET, .sin_port = htons(c->lan_port), .sin_addr.s_addr = INADDR_ANY };
++    struct sockaddr_in me = { .sin_family = AF_INET, .sin_port = htons(c->lan_port),
++                              .sin_addr.s_addr = htonl(c->lan_local ? INADDR_LOOPBACK : INADDR_ANY) };
+     if (bind(g_lan.fd, (struct sockaddr *)&me, sizeof(me)) != 0) {
+         nc_log("hakuX-lr-native-net", "lan: port %u: %s", c->lan_port, strerror(errno));
+         close(g_lan.fd);
+         g_lan.fd = -1;
+         return false;
+     }
+-    g_lan.nbcast = c->nbcast ? c->nbcast : 1;
++    g_lan.nbcast = c->lan_local ? 0 : c->nbcast ? c->nbcast : 1;
+     char list[NC_NET_BCASTS * 24] = "";
+     for (unsigned i = 0; i < g_lan.nbcast; i++) {
+         g_lan.bcast[i] = (struct sockaddr_in){ .sin_family = AF_INET, .sin_port = htons(c->lan_port),
+@@ -415,7 +416,7 @@
+     if (from->sin_addr.s_addr == s_self || from->sin_addr.s_addr == s_told) {
+         return;
+     }
+-    if (local_address(from)) {
++    if (!nc_net_config()->lan_local && local_address(from)) {     /* (lanlocal: nothing of ours comes back) */
+         s_self = from->sin_addr.s_addr;
+         return;
+     }
+@@ -443,6 +444,9 @@
+         if (r < 0) {
+             break;
+         }
++        if (nc_net_config()->lan_local && !named(&from)) {
++            continue;                       /* another program on this device */
++        }
+         if (r < 14 || r > NC_NET_FRAME_MAX) {
+             continue;                       /* not one of our frames */
+         }
+--- a/native/net/net.c
++++ b/native/net/net.c
+@@ -158,6 +158,8 @@
+         if (p > 0 && p < 65536) {
+             g_net.cfg.lan_port = (uint16_t)p;
+         }
++    } else if (!strncmp(arg, "lanlocal=", 9)) {
++        g_net.cfg.lan_local = !strcmp(arg + 9, "1");
+     } else if (!strncmp(arg, "lanbcast=", 9)) {
+         char list[128];
+         snprintf(list, sizeof(list), "%s", arg + 9);
+--- a/native/net/net.h
++++ b/native/net/net.h
+@@ -42,6 +42,9 @@
+  *                           up to NC_NET_BCASTS (Wi-Fi and Wi-Fi Direct)
+  *   lanpeers=IP[:PORT],...  lan: consoles also reached directly (another
+  *                           subnet, a tunnel's far end)
++ *   lanlocal=1              lan: only on 127.0.0.1, with the named peers and
++ *                           without broadcasts: a program on this device
++ *                           carries the frames to the other consoles
+  *   pcap=PATH               debug: every frame sent and received, to a
+  *                           capture file (Wireshark's)
+  * True if arg is one of them. */
+@@ -130,6 +133,7 @@
+     uint16_t upnp_port;
+     unsigned upnp_lease;                /* seconds, 0: permanent */
+     uint16_t lan_port;
++    bool lan_local;                     /* 127.0.0.1 and the named peers alone */
+     unsigned nbcast;                    /* lan's networks, 0: 255.255.255.255 */
+     uint32_t lan_bcast[NC_NET_BCASTS];  /* network order */
+     uint32_t lan_mask[NC_NET_BCASTS];   /* network order, 0: not known */

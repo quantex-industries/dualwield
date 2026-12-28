@@ -25,6 +25,8 @@ object NativeLibrary {
     }
 
     @Volatile var host: Host? = null
+    /** News of the room: a code and a player's name. Called from native threads. */
+    @Volatile var netPlay: ((Int, String) -> Unit)? = null
 
     init {
         System.loadLibrary(EngineLibrary.name)
@@ -54,6 +56,8 @@ object NativeLibrary {
     external fun getPerfStats(): DoubleArray
     external fun submitInlineKeyboardText(text: String?)
     external fun submitInlineKeyboardInput(key_code: Int)
+    /** Before a game starts: its network services look for the room only once. */
+    external fun initMultiplayer()
 
     // DualWield hands over plain paths only, so these need no content resolver.
     @JvmStatic fun openContentUri(path: String?, openMode: String?): Int = -1
@@ -72,6 +76,6 @@ object NativeLibrary {
     @JvmStatic fun onProgramChanged(programIndex: Int) { host?.nextProgram(programIndex) }
     /** Games do not get to open web pages. */
     @JvmStatic fun openExternalUrl(url: String) {}
-    @JvmStatic fun addNetPlayMessage(type: Int, message: String) {}
+    @JvmStatic fun addNetPlayMessage(type: Int, message: String) { netPlay?.invoke(type, message) }
     @JvmStatic fun clearChat() {}
 }
