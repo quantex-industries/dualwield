@@ -149,7 +149,7 @@ fun Activity.glassMessage(
  * screen. Android would spend the first tap on moving the focus, so move it just before the click is decided.
  */
 @SuppressLint("ClickableViewAccessibility")
-private fun View.keepFocusInTouchMode() {
+internal fun View.keepFocusInTouchMode() {
     isFocusable = true
     isFocusableInTouchMode = true
     defaultFocusHighlightEnabled = false
@@ -157,13 +157,15 @@ private fun View.keepFocusInTouchMode() {
 }
 
 /** Full-screen transparent window with a centred glass panel. */
-private class GlassDialog(private val host: Activity, maxWidthDp: Int, private val onClosed: () -> Unit) :
+internal class GlassDialog(private val host: Activity, maxWidthDp: Int, private val onClosed: () -> Unit) :
     Dialog(host, R.style.DualWield_Glass) {
 
     val panel = GlassPanel(host, host.dp(maxWidthDp))
     /** Handles navigation keys: (key code, is a repeat) -> handled. */
     var keys: (Int, Boolean) -> Boolean = { _, _ -> false }
     var cancelled: () -> Unit = {}
+    /** For a dialog with a text field: what Enter does. The panel then also stays clear of the keyboard. */
+    var enter: (() -> Unit)? = null
     private val root = FrameLayout(host)
     private var fallback: View? = null
     private var live = false
@@ -201,7 +203,8 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(gap + i.left, gap + i.top, gap + i.right, gap + i.bottom)
+                val keyboard = if (enter != null) insets.getInsets(WindowInsets.Type.ime()).bottom else 0
+                v.setPadding(gap + i.left, gap + i.top, gap + i.right, gap + maxOf(i.bottom, keyboard))
             } else @Suppress("DEPRECATION") v.setPadding(gap + insets.systemWindowInsetLeft, gap + insets.systemWindowInsetTop,
                 gap + insets.systemWindowInsetRight, gap + insets.systemWindowInsetBottom)
             insets
@@ -292,6 +295,11 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
             KeyEvent.KEYCODE_BUTTON_MODE -> { if (!down && !e.isCanceled) cancel(); return true }
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
             KeyEvent.KEYCODE_BUTTON_B -> {
+                val go = enter
+                if (go != null && (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) && target() is android.widget.EditText) {
+                    if (down && e.repeatCount == 0) go()
+                    return true
+                }
                 // Act on release, and only for a press that began here: the game must not see half of it.
                 if (down) {
                     if (e.repeatCount == 0) { armed = code; if (code != KeyEvent.KEYCODE_BUTTON_B) target()?.isPressed = true }
@@ -315,7 +323,7 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
     private fun target(): View? = panel.findFocus() ?: fallback
 }
 
-private class GlassPanel(c: Context, private val maxWidth: Int) : LinearLayout(c) {
+internal class GlassPanel(c: Context, private val maxWidth: Int) : LinearLayout(c) {
     init {
         orientation = VERTICAL
         background = c.glassPanel()
@@ -504,6 +512,18 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
                 ring(9f, 8.2f, 3.4f); lines.addArc(2.8f, 14f, 15.2f, 26.4f, 180f, 180f)
                 lines.addArc(13.4f, 5f, 19.6f, 11.2f, 250f, 220f); lines.addArc(13f, 14.6f, 21.6f, 25f, 285f, 75f)
             }
+            "party" -> {
+                ring(12f, 8f, 3.2f); lines.addArc(6f, 13.5f, 18f, 25.5f, 180f, 180f)
+                lines.addArc(2.2f, 6.2f, 7.2f, 11.2f, 60f, 240f); lines.addArc(16.8f, 6.2f, 21.8f, 11.2f, -120f, 240f)
+                lines.addArc(0.5f, 14.5f, 9.5f, 24f, 195f, 65f); lines.addArc(14.5f, 14.5f, 23.5f, 24f, -80f, 65f)
+            }
+            "add" -> { ring(10f, 8.2f, 3.6f); lines.addArc(3.5f, 14f, 16.5f, 26.5f, 180f, 180f); line(19f, 6f, 19f, 12f); line(16f, 9f, 22f, 9f) }
+            "chat" -> {
+                line(12f, 20.5f, 9f, 17f, 5f, 17f); lines.arcTo(3f, 13f, 7f, 17f, 90f, 90f, false); lines.lineTo(3f, 6f)
+                lines.arcTo(3f, 4f, 7f, 8f, 180f, 90f, false); lines.lineTo(19f, 4f); lines.arcTo(17f, 4f, 21f, 8f, 270f, 90f, false)
+                lines.lineTo(21f, 15f); lines.arcTo(17f, 13f, 21f, 17f, 0f, 90f, false); lines.lineTo(15f, 17f); lines.close()
+                line(7.5f, 9f, 16.5f, 9f); line(7.5f, 12.5f, 13f, 12.5f)
+            }
             "home" -> { line(3.5f, 11.5f, 12f, 4f, 20.5f, 11.5f); line(6f, 9.8f, 6f, 20f, 18f, 20f, 18f, 9.8f); line(10f, 20f, 10f, 14.5f, 14f, 14.5f, 14f, 20f) }
             "shelf" -> {
                 box(3.5f, 4f, 8f, 17f, 1f); box(8f, 6.5f, 12.5f, 17f, 1f); line(14.6f, 7.2f, 18f, 6f, 21f, 15.8f, 17.6f, 17f); lines.close(); line(3f, 20.5f, 21f, 20.5f)
@@ -530,7 +550,7 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
 
     companion object {
         private val PINS = floatArrayOf(9.5f, 14.5f)
-        val NAMES = setOf("friends", "home", "play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
+        val NAMES = setOf("friends", "party", "add", "chat", "home", "play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
             "driver", "gamepad", "folder", "chip", "link", "info", "download", "check", "pad", "remap", "pause", "shuffle", "sound", "haptics",
             "close", "back", "next", "disc", "handheld", "shelf", "report", "share", "bin", "log")
     }
