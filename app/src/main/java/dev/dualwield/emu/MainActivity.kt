@@ -532,7 +532,7 @@ class MainActivity : Activity() {
         SettingsCategory("about", "About", "info", 0xFF93A0BC.toInt(), "DualWield ${Update.version(this)}", listOf(
             SettingsItem("version", "Version", "info", null, { Update.version(this) }),
             SettingsItem("licenses", "Licenses", "log", "The free software DualWield is made of.") {
-                message("Licenses", "DualWield is free software under the GNU AGPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
+                message("Licenses", "DualWield is free software under the GNU AGPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), gpSP (GPLv2), " +
                     "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3), Eden (GPLv3), Eglantine (GPLv3), hakuX-lr (GPLv3) with FEX (MIT).\n" +
                     "Graphics: Mesa Turnip (MIT), libadrenotools (BSD 2-Clause).\nFont: Inter (SIL Open Font License 1.1).\nWidescreen codes: libretro-database (CC BY-SA 4.0).")
             },

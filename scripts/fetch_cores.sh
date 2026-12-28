@@ -4,9 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ABI="${1:-arm64-v8a}"
-case "$ABI" in arm64-v8a) CORES="melondsds mgba mupen64plus_next_gles3 armsx2";; *) CORES="melondsds mgba mupen64plus_next_gles3";; esac
+case "$ABI" in arm64-v8a) CORES="melondsds mgba gpsp mupen64plus_next_gles3 armsx2";; *) CORES="melondsds mgba gpsp mupen64plus_next_gles3";; esac
 OUT="app/src/main/jniLibs/$ABI"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$OUT"
+# gpSP only runs GBA games that are played over the wireless adapter or cable, which mGBA's core can not do.
 for c in $CORES; do
   curl -fL --retry 3 -o "$TMP/$c.zip" "https://buildbot.libretro.com/nightly/android/latest/$ABI/${c}_libretro_android.so.zip"
   mkdir "$TMP/$c"; unzip -q "$TMP/$c.zip" -d "$TMP/$c"
