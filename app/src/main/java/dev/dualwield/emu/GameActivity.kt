@@ -48,6 +48,10 @@ class GameActivity : Activity() {
     private var controlsOpen = false
     @Volatile private var wideCode: String? = null
     private lateinit var input: InputMapper
+    private var loading: Loading? = null
+
+    /** From any thread. */
+    fun loading(done: Int, total: Int) { ui.post { loading?.shaders(done, total) } }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -67,7 +71,8 @@ class GameActivity : Activity() {
             holder.addCallback(SurfaceLink(0))
             setOnTouchListener { _, e -> touch(0, e) }
         }
-        setContentView(FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(view) })
+        if (sys == Sys.SWITCH) loading = Loading(this, Store.Game(rom, sys))
+        setContentView(FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(view); loading?.let { addView(it) } })
         hideBars()
 
         val filter = IntentFilter(ACTION_STOP)
@@ -412,6 +417,7 @@ class GameActivity : Activity() {
         if (type != EV_RUMBLE) Logs.add("Event $type: $text")
         if (type == EV_RUNNING) Store.prefs(this).edit().putBoolean("driver_trial", false).commit()
         ui.post {
+            if (type == EV_RUNNING || type == EV_FATAL) loading?.let { (it.parent as? FrameLayout)?.removeView(it); loading = null }
             when (type) {
                 EV_MESSAGE -> { toast(text); bottom?.refresh() }
                 EV_CORE_EXIT -> shutdown()

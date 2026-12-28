@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PerformanceHintManager
 import android.os.PowerManager
+import android.os.WorkDuration
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -45,15 +46,26 @@ class Boost(private val c: Context, private val fps: () -> Float) {
                 val f = fps()
                 if (f <= 0f) { Thread.sleep(200); continue }
                 val good = f >= 57f || f in 28.5f..30.5f
-                s.reportActualWorkDuration(if (good) TARGET * 85 / 100 else TARGET * 125 / 100)
+                // The real time per frame: a slow game shows how much is missing, so the clocks rise further.
+                val spent = if (good) TARGET * 85 / 100 else (1e9 / f).toLong().coerceIn(TARGET * 125 / 100, TARGET * 4)
+                if (Build.VERSION.SDK_INT >= 35) graphics(s, spent) else s.reportActualWorkDuration(spent)
                 Thread.sleep(16)
             }
         } finally { session?.close() }
     }
 
+    /** Also counts the time as graphics work. Otherwise the GPU can stay at a low clock while a game crawls. */
+    @TargetApi(35)
+    private fun graphics(s: PerformanceHintManager.Session, spent: Long) = s.reportActualWorkDuration(WorkDuration().apply {
+        setWorkPeriodStartTimestampNanos((System.nanoTime() - spent).coerceAtLeast(1))
+        setActualTotalDurationNanos(spent)
+        setActualCpuDurationNanos(spent)
+        setActualGpuDurationNanos(spent)
+    })
+
     companion object {
         private const val TARGET = 16_666_667L
-        private val NAMES = listOf("CPUCore_", "VulkanWorker", "VulkanPresent")
+        private val NAMES = listOf("CPUCore_", "VulkanWorker", "VulkanPresent", "GPUFencingThrea")
 
         /** Heat explains a speed that falls over time. */
         fun heat(c: Context): String {

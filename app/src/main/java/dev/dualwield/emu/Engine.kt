@@ -3,6 +3,7 @@ package dev.dualwield.emu
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Build
+import android.os.SystemClock
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Surface
@@ -276,9 +277,14 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
     }
 
     private var boost: Boost? = null
-    private var told = false
+    @Volatile private var drawn = 0L
+    /** Comes from several threads, once for each shader. */
     override fun shaders(done: Int, total: Int) {
-        if (total > 50 && !told) { told = true; event(GameActivity.EV_MESSAGE, "Preparing $total saved shaders") }
+        val now = SystemClock.elapsedRealtime()
+        if (done == 0 || done >= total) Logs.add("Saved shaders: $done of $total")
+        else if (now - drawn < 100) return
+        drawn = now
+        (activity as? GameActivity)?.loading(done, total)
     }
 
     override fun askText(title: String, initial: String, max: Int, password: Boolean, canCancel: Boolean): String? {
