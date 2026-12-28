@@ -38,7 +38,11 @@ object Picture {
                 "mupen64plus-parallel-rdp-upscaling" to if (!match(c)) s.defaults["mupen64plus-parallel-rdp-upscaling"]!!
                     else if (lines(c, s) >= 960) "4x" else "2x")
             Sys.GBA -> mapOf("mgba_sgb_borders" to if (wide) "OFF" else "ON")
-            Sys.NDS, Sys.SWITCH -> emptyMap()
+            Sys.XBOX -> mapOf(
+                "hakux_screen_format" to if (wide) "auto" else "normal",
+                // Xbox games draw 480 lines. More than 2x is left to the user, because it costs much speed.
+                "hakux_render_scale" to if (match(c) && lines(c, s) >= 960) "2" else "1")
+            Sys.NDS, Sys.SWITCH, Sys.SWITCH2, Sys.X360, Sys.PS4 -> emptyMap()
         }
         val own = Store.prefs(c).all.keys
         return o.filterKeys { "opt_${s.id}/$it" !in own }

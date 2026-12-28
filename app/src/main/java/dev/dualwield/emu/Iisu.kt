@@ -12,7 +12,8 @@ import java.io.File
 object Iisu {
     private const val PKG = "dev.dualwield.emu"
     private const val ID = "DUALWIELD"
-    private val consoles = mapOf("nds" to Sys.NDS, "gba" to Sys.GBA, "gb" to Sys.GBA, "gbc" to Sys.GBA, "n64" to Sys.N64, "ps2" to Sys.PS2, "switch" to Sys.SWITCH)
+    private val consoles = mapOf("nds" to Sys.NDS, "gba" to Sys.GBA, "gb" to Sys.GBA, "gbc" to Sys.GBA, "n64" to Sys.N64, "ps2" to Sys.PS2, "switch" to Sys.SWITCH,
+        "switch2" to Sys.SWITCH2, "xbox" to Sys.XBOX, "xbox360" to Sys.X360, "ps4" to Sys.PS4)
 
     private fun entry(s: Sys): JSONObject = JSONObject()
         .put("id", ID)

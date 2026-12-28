@@ -491,6 +491,25 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
             }
             "download" -> { line(12f, 4f, 12f, 15f); line(7f, 10.5f, 12f, 15.5f, 17f, 10.5f); line(5f, 20f, 19f, 20f) }
             "check" -> line(5f, 12.5f, 10f, 17.5f, 19f, 7f)
+            "close" -> { line(5.5f, 5.5f, 18.5f, 18.5f); line(18.5f, 5.5f, 5.5f, 18.5f) }
+            "back" -> line(14.5f, 5f, 7.5f, 12f, 14.5f, 19f)
+            "next" -> line(9.5f, 5f, 16.5f, 12f, 9.5f, 19f)
+            "disc" -> { ring(12f, 12f, 9f); ring(12f, 12f, 2.4f); lines.addArc(6.4f, 6.4f, 17.6f, 17.6f, 190f, 70f); lines.addArc(6.4f, 6.4f, 17.6f, 17.6f, 10f, 70f) }
+            "handheld" -> {
+                box(2f, 6f, 22f, 18f, 4f); line(7f, 6f, 7f, 18f); line(17f, 6f, 17f, 18f); dot(4.6f, 10f, 1.1f); dot(19.4f, 14f, 1.1f)
+            }
+            "shelf" -> {
+                box(3.5f, 4f, 8f, 17f, 1f); box(8f, 6.5f, 12.5f, 17f, 1f); line(14.6f, 7.2f, 18f, 6f, 21f, 15.8f, 17.6f, 17f); lines.close(); line(3f, 20.5f, 21f, 20.5f)
+            }
+            "report" -> {
+                line(12f, 20.5f, 9f, 17f, 5f, 17f); lines.arcTo(3f, 13f, 7f, 17f, 90f, 90f, false); lines.lineTo(3f, 6f)
+                lines.arcTo(3f, 4f, 7f, 8f, 180f, 90f, false); lines.lineTo(19f, 4f); lines.arcTo(17f, 4f, 21f, 8f, 270f, 90f, false)
+                lines.lineTo(21f, 15f); lines.arcTo(17f, 13f, 21f, 17f, 0f, 90f, false); lines.lineTo(15f, 17f); lines.close()
+                line(12f, 7f, 12f, 11f); dot(12f, 14f, 1.2f)
+            }
+            "share" -> { line(12f, 14f, 12f, 3.5f); line(8f, 7.5f, 12f, 3.5f, 16f, 7.5f); line(8f, 10.5f, 5f, 10.5f, 5f, 20.5f, 19f, 20.5f, 19f, 10.5f, 16f, 10.5f) }
+            "bin" -> { line(4.5f, 6.5f, 19.5f, 6.5f); line(9f, 6.5f, 9.5f, 3.5f, 14.5f, 3.5f, 15f, 6.5f); line(6.5f, 6.5f, 7.5f, 20.5f, 16.5f, 20.5f, 17.5f, 6.5f); line(12f, 10.5f, 12f, 16.5f) }
+            "log" -> { box(5f, 3.5f, 19f, 20.5f, 2f); line(8.5f, 8f, 15.5f, 8f); line(8.5f, 12f, 15.5f, 12f); line(8.5f, 16f, 12.5f, 16f) }
             "remap" -> {
                 line(4f, 8f, 19f, 8f); line(16f, 5f, 19f, 8f, 16f, 11f)
                 line(20f, 16f, 5f, 16f); line(8f, 13f, 5f, 16f, 8f, 19f)
@@ -505,6 +524,7 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
     companion object {
         private val PINS = floatArrayOf(9.5f, 14.5f)
         val NAMES = setOf("play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
-            "driver", "gamepad", "folder", "chip", "link", "info", "download", "check", "pad", "remap", "pause", "shuffle", "sound", "haptics")
+            "driver", "gamepad", "folder", "chip", "link", "info", "download", "check", "pad", "remap", "pause", "shuffle", "sound", "haptics",
+            "close", "back", "next", "disc", "handheld", "shelf", "report", "share", "bin", "log")
     }
 }

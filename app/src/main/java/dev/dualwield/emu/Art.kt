@@ -184,10 +184,27 @@ object Art {
                 c.drawRoundRect(x + 5, -20f, x + s / 11 - 5, h, 12f, 12f, p)
             }
             // Two halves that slide past each other.
-            Sys.SWITCH -> for (i in 0..1) {
+            Sys.SWITCH, Sys.SWITCH2 -> for (i in 0..1) {
                 val x = cx + if (i == 0) -158f else 14f; val y = cy + if (i == 0) -56f else 56f
                 p.shader = LinearGradient(x, y - 190, x + 144, y + 190, if (i == 0) 0x8CFFFFFF.toInt() else 0x40FFFFFF, 0x14FFFFFF, Shader.TileMode.CLAMP)
                 c.drawRoundRect(x, y - 190, x + 144, y + 190, 68f, 68f, p)
+            }
+            // Beams that cross behind a glowing core.
+            Sys.XBOX, Sys.X360 -> {
+                val turn = rnd.nextFloat() * 30f
+                for (i in 0 until 4) {
+                    c.save(); c.rotate(turn + i * 45f, cx, cy)
+                    p.shader = LinearGradient(cx - 250, cy, cx + 250, cy, intArrayOf(0x00FFFFFF, 0x59FFFFFF, 0x00FFFFFF), null, Shader.TileMode.CLAMP)
+                    c.drawRoundRect(cx - 250, cy - 20, cx + 250, cy + 20, 20f, 20f, p); c.restore()
+                }
+                p.shader = null; p.color = 0x66FFFFFF
+                c.drawCircle(cx, cy, if (g.system == Sys.XBOX) 74f else 96f, p)
+            }
+            // Slow waves.
+            Sys.PS4 -> for (i in 0 until 5) {
+                val y = b * (0.2f + i * 0.1f); val a = 40f + 40f * rnd.nextFloat()
+                p.shader = LinearGradient(0f, y - a, 0f, y + 190, 0x4DFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+                c.drawPath(Path().apply { moveTo(0f, y); cubicTo(s * 0.3f, y - a * 2, s * 0.6f, y + a * 2, s.toFloat(), y - a); lineTo(s.toFloat(), y + 190); lineTo(0f, y + 190); close() }, p)
             }
         }
         p.shader = LinearGradient(0f, b - s * 0.6f, 0f, b, 0x00000000, 0x8C000000.toInt(), Shader.TileMode.CLAMP)

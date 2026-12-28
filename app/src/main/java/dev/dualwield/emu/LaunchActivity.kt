@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 
 /**
  * Entry point for frontends. Accepts VIEW with a content/file URI, or a path in the
- * "rom" extra, plus an optional "system" extra (nds, gba, n64, ps2, switch).
+ * "rom" extra, plus an optional "system" extra (nds, gba, n64, ps2, switch, switch2, xbox, xbox360, ps4).
  */
 class LaunchActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,12 +59,20 @@ class LaunchActivity : Activity() {
         fun start(a: Activity, file: File, sys: Sys) {
             if (sys == Sys.PS2 && !Bios.prepare(a))
                 error("PS2 games need a BIOS dumped from your own console. Add it in DualWield > Settings.")
-            if (sys == Sys.SWITCH) {
-                if (!Switch.available(a)) error("This build of DualWield has no Switch engine.")
-                if (!Switch.hasKeys() && !file.extension.equals("nro", true)) error("Switch games need the prod.keys dumped from your own console. Add them in DualWield > Settings.")
+            val app = External.app(a, sys)
+            if (app == null && sys.isSwitch) {
+                val second = sys == Sys.SWITCH2
+                if (!Switch.available(a, second)) error("This build of DualWield has no ${sys.label} engine.")
+                if (!Switch.hasKeys(second) && file.extension.lowercase() !in setOf("nro", "nup", "nx")) error("${sys.label} games need the prod.keys dumped from your own console. Add them in DualWield > Settings.")
             }
+            val other = if (app != null) External.intent(a, sys, file) else null
             stopRunning(a)
             Store.played(a, file)
+            if (other != null) {
+                a.runOnUiThread { runCatching { a.startActivity(other, ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()) }
+                    .onFailure { Toast.makeText(a, "${app!!.name} could not start this game.", Toast.LENGTH_LONG).show() } }
+                return
+            }
             val i = Intent(a, GameActivity::class.java)
                 .putExtra("path", file.path).putExtra("system", sys.name)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

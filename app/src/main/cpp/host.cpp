@@ -39,7 +39,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-enum System { NDS = 0, GBA = 1, N64 = 2, PS2 = 3 };
+enum System { NDS = 0, GBA = 1, N64 = 2, PS2 = 3, XBOX = 6 };  // the place in enum Sys
 enum Event { EV_MESSAGE = 0, EV_FATAL = 1, EV_RUNNING = 2, EV_CORE_EXIT = 3, EV_RUMBLE = 4 };
 
 #define CORE_FNS(X) \
@@ -355,7 +355,9 @@ bool environment(unsigned cmd, void* data) {
         }
         case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: {
             auto* i = (retro_hw_render_context_negotiation_interface*)data;
-            i->interface_version = i->interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN ? 1 : 0;
+            i->interface_version = i->interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN
+                // The other cores are tested with version 1 and choose another way when they see 2.
+                ? (cfg.system == XBOX ? 2 : 1) : 0;
             return true;
         }
         case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: {

@@ -7,6 +7,12 @@ package org.yuzu.yuzu_emu
 import android.view.Surface
 import java.io.File
 
+/** Which engine this process uses. Both have the same names inside, so only one can be loaded. Apart from [NativeLibrary], whose first use loads it. */
+object EngineLibrary {
+    const val SECOND = "eglantine"
+    @Volatile var name = "yuzu-android"
+}
+
 object NativeLibrary {
     /** What the running game reports. Called from native threads. */
     interface Host {
@@ -20,7 +26,13 @@ object NativeLibrary {
 
     @Volatile var host: Host? = null
 
-    init { System.loadLibrary("yuzu-android") }
+    init {
+        System.loadLibrary(EngineLibrary.name)
+        if (EngineLibrary.name == EngineLibrary.SECOND) initJvm()
+    }
+
+    /** Only in the newer engine; the older one does this while it is loaded. */
+    @JvmStatic private external fun initJvm()
 
     external fun setAppDirectory(directory: String)
     external fun initializeSystem(reload: Boolean)

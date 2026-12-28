@@ -33,7 +33,7 @@ object Report {
     /** GitHub's page for a new key, with the name and the one permission filled in. The user picks the repository there. */
     const val KEY_PAGE = "https://github.com/settings/personal-access-tokens/new?name=DualWield%20reports&description=Sends%20DualWield%20logs%20as%20issues&target_name=quantex-industries&expires_in=90&issues=write"
 
-    private val FILE = Regex("[^/\\n:=\"']*\\.(xci|nsp|nsz|xcz|nro|nds|gba|gb|gbc|z64|n64|v64|iso|chd|cso|bin|cue|zip|7z|sav)\\b", RegexOption.IGNORE_CASE)
+    private val FILE = Regex("[^/\\n:=\"']*\\.(xci|nsp|nsz|xcz|nro|nup|nx|xiso|xex|zar|nds|gba|gb|gbc|z64|n64|v64|iso|chd|cso|bin|cue|zip|7z|sav)\\b", RegexOption.IGNORE_CASE)
     private val FOLDER = Regex("(/storage|/sdcard|/mnt|content:/)/[^\\n,\"']*")
     private val BUILD = Regex("/home/\\S+?/src/")
     private val SECRET = Regex("(gh[a-z]_|github_pat_)\\w+|[\\w.+-]+@[\\w-]+\\.[\\w.]+")
@@ -59,11 +59,11 @@ object Report {
     fun text(c: Context): String {
         val games = Logs.games()
         val newest = games.firstOrNull()?.readLines().orEmpty()
-        val names = games.mapNotNull { f -> f.useLines { it.firstOrNull() } } + SwitchMods.games().values
+        val names = games.mapNotNull { f -> f.useLines { it.firstOrNull() } } + listOf(false, true).flatMap { SwitchMods.games(File(Switch.dir(it), "games.tsv")).values }
         val setup = if (newest.isEmpty()) Logs.setup(c).lines() else newest.drop(1).takeWhile { !STAMP.containsMatchIn(it) }
         val events = newest.filter { STAMP.containsMatchIn(it) && !NOISE.containsMatchIn(it) }
         val crash = Logs.systemLog().lines().filter { CRASH.containsMatchIn(it) }.takeLast(60)
-        val engine = File(Switch.dir, "log/eden_log.txt").takeIf { it.isFile && games.isNotEmpty() && it.lastModified() >= games.first().lastModified() - 600_000 }
+        val engine = listOf(File(Switch.dir(false), "log/eden_log.txt"), File(Switch.dir(true), "log/eglantine_log.txt")).maxByOrNull { it.lastModified() }?.takeIf { it.isFile && games.isNotEmpty() && it.lastModified() >= games.first().lastModified() - 600_000 }
             ?.useLines { l -> l.filter { "<Error>" in it || "<Critical>" in it }.map { it.substringAfter("] ").take(240) }.distinct().take(30).toList() }.orEmpty()
         val out = buildString {
             appendLine("DualWield ${Update.version(c)}")

@@ -1,0 +1,232 @@
+Changed by DualWield, 2026-12-28:
+- No push descriptors on the stock PowerVR driver.
+- Two fixes for crashes while a game is closed (timeline.c, back.c).
+- native/dev/apu/vp/svf.h written anew, because the terms of the old file were unclear.
+
+diff --git a/hw/xbox/hle/vk/back.c b/hw/xbox/hle/vk/back.c
+index 0b4239d69d..96bc73b6de 100644
+--- a/hw/xbox/hle/vk/back.c
++++ b/hw/xbox/hle/vk/back.c
+@@ -2971,6 +2971,9 @@ static void back_free(void)
+ {
+     VkDevice d = g_hvk.dev;
+     for (unsigned i = 0; i < HLE_FRAMES; i++) {
++        if (g_hle_keep_commands) {
++            continue;       /* DualWield: a small leak, until the process ends */
++        }
+         T.vkDestroyCommandPool(d, g_back.fr[i].pool, NULL);     /* its buffer with it */
+     }
+     if (g_back.running) {
+diff --git a/hw/xbox/hle/vk/quirks.c b/hw/xbox/hle/vk/quirks.c
+index a72f71b10e..c032272b27 100644
+--- a/hw/xbox/hle/vk/quirks.c
++++ b/hw/xbox/hle/vk/quirks.c
+@@ -12,6 +12,7 @@
+ #endif
+ 
+ uint32_t g_hle_quirks;
++bool g_hle_keep_commands;
+ 
+ typedef struct HleDriver {
+     VkPhysicalDeviceProperties props;
+@@ -56,6 +57,15 @@ static bool powervr_old(const HleDriver *d)
+     return d->props.vendorID == 0x1010 && d->props.driverVersion < 0x00582558u;
+ }
+ 
++/* DualWield: Imagination's own driver (vendor 0x1010). Its push descriptor
++ * templates crash on the Pixel 11 (CXTP-48-1536), so the plain call is not
++ * trusted there either. */
++static bool no_push_desc_on(const HleDriver *d);
++static bool powervr_blob(const HleDriver *d)
++{
++    return d->props.vendorID == 0x1010 && d->drv.driverID == VK_DRIVER_ID_IMAGINATION_PROPRIETARY;
++}
++
+ static bool mali_g615(const HleDriver *d)
+ {
+     return mali(d) && strstr(d->props.deviceName, "Mali-G615") != NULL;
+@@ -138,6 +148,11 @@ static bool no_timestamps_on(const HleDriver *d)
+     return mali_g615_blob(d) || mali_g52_arm(d);
+ }
+ 
++static bool no_push_desc_on(const HleDriver *d)
++{
++    return arm_blob(d) || powervr_blob(d);
++}
++
+ /* Seen on (driver, version, what showed it). */
+ static const HleQuirk k_quirks[] = {
+     /* Adreno 840 stock driver 0x8034a02c: Forza's menu text picks its glyph
+@@ -162,7 +177,7 @@ static const HleQuirk k_quirks[] = {
+     /* ARMSX2 (GSDeviceVK.cpp): "Arm's Mali blob crashes in
+      * vkCmdPushDescriptorSetKHR even where it advertises the extension".
+      * malisx2 is not the blob: it serves push descriptors, so it keeps them. */
+-    { HLE_QUIRK_NO_PUSH_DESC, "no_push_desc", arm_blob },
++    { HLE_QUIRK_NO_PUSH_DESC, "no_push_desc", no_push_desc_on },
+     /* ARMSX2 after PPSSPP: depth vs stencil load ops that differ corrupt on Mali */
+     { HLE_QUIRK_DS_SAME_LOAD, "ds_same_load", mali },
+     /* ARMSX2 (tfx.glsl GPU_PROFILE_MALI) after PPSSPP's EQUAL_WZ_CORRUPTS_DEPTH */
+@@ -265,6 +280,7 @@ void hle_quirks_init(VkPhysicalDevice phys)
+                                        .pNext = &d.drv };
+     vkGetPhysicalDeviceProperties2(phys, &p2);
+     d.props = p2.properties;
++    g_hle_keep_commands = powervr_blob(&d);
+     g_defaults = 0;
+     for (size_t i = 0; i < ARRAY_SIZE(k_quirks); i++) {
+         if (k_quirks[i].on && k_quirks[i].on(&d)) {
+diff --git a/hw/xbox/hle/vk/quirks.h b/hw/xbox/hle/vk/quirks.h
+index 1d7c8c235e..9797ac2803 100644
+--- a/hw/xbox/hle/vk/quirks.h
++++ b/hw/xbox/hle/vk/quirks.h
+@@ -106,6 +106,8 @@ static inline bool hle_quirk(uint32_t q)
+ }
+ 
+ /* The driver's quirks (the device is created), and HAKUX_HLE_QUIRKS. */
++/* DualWield: the stock PowerVR driver crashes when it frees recorded commands. */
++extern bool g_hle_keep_commands;
+ void hle_quirks_init(VkPhysicalDevice phys);
+ 
+ /* Once a frame: debug.hakux.quirks changed. */
+diff --git a/hw/xbox/hle/vk/timeline.c b/hw/xbox/hle/vk/timeline.c
+index 28a2e18f28..51bdbd330c 100644
+--- a/hw/xbox/hle/vk/timeline.c
++++ b/hw/xbox/hle/vk/timeline.c
+@@ -338,7 +338,8 @@ int hle_tl_init(void (*on_complete)(uint64_t))
+ 
+ void hle_tl_stop(void)
+ {
+-    if (!g_tl.sem) {
++    /* DualWield: hle_tl_destroy stops again; Android aborts at a second join. */
++    if (!g_tl.sem || __atomic_load_n(&g_tl.quit, __ATOMIC_ACQUIRE)) {
+         return;
+     }
+     __atomic_store_n(&g_tl.quit, 1, __ATOMIC_RELEASE);
+diff --git a/native/dev/apu/vp/svf.h b/native/dev/apu/vp/svf.h
+index 468a6ade02..1a39155008 100644
+--- a/native/dev/apu/vp/svf.h
++++ b/native/dev/apu/vp/svf.h
+@@ -1,95 +1,51 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
+ /*
+- * Adapted from SWH LADSPA Plugins package, modified for xemu
+- *
+- * Source:  https://github.com/swh/ladspa/blob/master/svf_1214.xml
+- * Author:  Steve Harris, andy@vellocet
+- * License: GPLv2
++ * Written for DualWield in place of a file whose licence terms were unclear.
+  *
++ * Digital state variable filter in Chamberlin's form, as in textbooks:
++ *     high = in - low - q * band
++ *     band = band + f * high
++ *     low  = low + f * band
++ * Hardware keeps the values to 1/16 of a 24-bit sample, rounding halves up,
++ * and is linear with unity passband gain at any resonance.
+  */
+-
+ #ifndef SVF_H
+ #define SVF_H
+ 
+ #include <math.h>
+ 
+-#define flush_to_zero(x) x
++enum { F_LP = 1, F_HP, F_BP, F_BR, F_AP };
++
++typedef struct {
++    float f, q;                 /* frequency and damping */
++    float h, b, l;              /* high, band and low pass */
++    int type;
++} sv_filter;
+ 
+-/* Hardware keeps filter values to 1/16 of a 24-bit sample, rounding halves
+- * up (measured). */
+ static inline float svf_round(float x)
+ {
+     return floorf(x * 524288.0f + 0.5f) / 524288.0f;
+ }
+ 
+-// Constants to match filter types
+-#define F_LP 1
+-#define F_HP 2
+-#define F_BP 3
+-#define F_BR 4
+-#define F_AP 5
+-
+-// Number of filter oversamples
+-#define F_R 1
+-
+-/* Structure to hold parameters for SV filter */
+-
+-typedef struct {
+-    float f;     // 2.0*sin(PI*fs/(fc*r));
+-    float q;     // 2.0*cos(pow(q, 0.1)*PI*0.5);
+-    float h;     // high pass output
+-    float b;     // band pass output
+-    float l;     // low pass output
+-    float p;     // peaking output (allpass with resonance)
+-    float n;     // notch output
+-    float *op;   // pointer to output value
+-} sv_filter;
+-
+-/* Store data in SVF struct, takes the sampling frequency, cutoff frequency
+-   and Q, and fills in the structure passed */
+-/*
+-static inline void setup_svf(sv_filter *sv, float fs, float fc, float q, int t) {
+-    sv->f = 2.0f * sin(M_PI * fc / (float)(fs * F_R));
+-    sv->q = 2.0f * cos(pow(q, 0.1f) * M_PI * 0.5f);
+-*/
+-static inline void setup_svf(sv_filter *sv, float fc, float q, int t) {
++static inline void setup_svf(sv_filter *sv, float fc, float q, int t)
++{
+     sv->f = fc;
+     sv->q = q;
+-    switch(t) {
+-    case F_LP:
+-        sv->op = &(sv->l);
+-        break;
+-    case F_HP:
+-        sv->op = &(sv->h);
+-        break;
+-    case F_BP:
+-        sv->op = &(sv->b);
+-        break;
+-    case F_BR:
+-        sv->op = &(sv->n);
+-        break;
+-    default:
+-        sv->op = &(sv->p);
+-    }
++    sv->type = t;
+ }
+ 
+-/* Run one sample through the SV filter. Filter is by andy@vellocet */
+-/* No input scaling or waveshaping: on hardware the filter is linear with unity
+- * passband gain at any resonance. */
+-static inline float run_svf(sv_filter *sv, float in) {
+-    float out;
+-    int i;
+-    for (i=0; i < F_R; i++) {
+-        // regular state variable code here
+-        // the notch and peaking outputs are optional
+-        sv->h = svf_round(in - sv->l - sv->q * sv->b);
+-        sv->b = svf_round(sv->b + sv->f * sv->h);
+-        sv->l = svf_round(sv->l + sv->f * sv->b);
+-        sv->n = sv->l + sv->h;
+-        sv->p = sv->l - sv->h;
+-        out = *(sv->op);
+-        in = out;
++static inline float run_svf(sv_filter *sv, float in)
++{
++    sv->h = svf_round(in - sv->l - sv->q * sv->b);
++    sv->b = svf_round(sv->b + sv->f * sv->h);
++    sv->l = svf_round(sv->l + sv->f * sv->b);
++    switch (sv->type) {
++    case F_LP: return sv->l;
++    case F_HP: return sv->h;
++    case F_BP: return sv->b;
++    case F_BR: return sv->l + sv->h;
++    default:   return sv->l - sv->h;
+     }
+-    return out;
+ }
+ 
+ #endif

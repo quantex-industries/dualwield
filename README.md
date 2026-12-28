@@ -1,6 +1,6 @@
 # DualWield
 
-A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and other dual-screen Android handhelds. It is one app with one Vulkan presenter that drives both screens.
+A standalone DS, GBA (also GB/GBC), N64, PS2 and Xbox emulator for the AYN Thor and other dual-screen Android handhelds. It is one app with one Vulkan presenter that drives both screens.
 
 ![A DS game running across both screens](docs/dual-screen.png)
 
@@ -14,17 +14,20 @@ A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and ot
 | GBA / GB / GBC | mGBA | software |
 | N64 | Mupen64Plus-Next + ParaLLEl-RDP | Vulkan, 4x by default |
 | PS2 | ARMSX2 (PCSX2 for ARM64) | Vulkan, 3x by default |
+| Xbox (experimental) | hakuX-lr | Vulkan, up to 2x by default |
+
+Xbox needs no BIOS. It was tested on a Pixel with free test programs, not with real games yet. Xbox 360 and PS4 games are listed too, but open in a separate app that you install yourself: Xendroid+ or Bachata S4. Opening games there is untested.
 
 - The library uses both screens: games on top, the selected one on the lower screen.
 - DS: top screen on the main display, touch screen on the lower one.
 - One-screen games: the lower screen shows portrait art, logo, details, save slots and a star rating. These come from files already on the device; nothing is downloaded. Artwork is read from iiSU's media folder and ES-DE's `downloaded_media`; texts and ratings from ES-DE's `gamelist.xml`, also when it sits in the ROM folder. iiSU keeps the texts it scrapes itself in private storage, which other apps cannot read. Your own covers go in `/sdcard/DualWield/covers/<system>/<file name>.png`.
-- Updates: Settings > Update DualWield gets new versions from the releases here and installs them. It also looks for one when the app opens, every six hours at most; that can be switched off.
-- Reports: Settings > Report a problem opens a new issue here with the log of the last game filled in. Names of games, files and controllers are taken out first, and nothing is sent before you press Send.
+- Updates: Settings > Updates and reports > Check for an update gets new versions from the releases here and installs them. It also looks for one when the app opens, every six hours at most; that can be switched off.
+- Reports: Settings > Updates and reports > Report a problem opens a new issue here with the log of the last game filled in. Names of games, files and controllers are taken out first, and nothing is sent before you press Send.
 - Controls: one remappable layout for every system, with shortcuts for the menu, save states and fast forward. "Test buttons and sticks" shows what the controller sends. 
 - Widescreen (on by default): fills the screen in every system. PS2 games with a patch, and the N64 and DS games listed in `app/src/main/assets/widescreen.tsv`, also show a wider view. Everything else is stretched.
 - Match screen resolution (on by default): N64 and PS2 draw at about the screen's own resolution. Turn it off if a game runs slowly. DS and GBA always draw at the console's resolution.
 - The left stick works as the D-pad in DS and GBA games, which have no stick, and in the Budokai Tenkaichi games, whose menus only read the D-pad. Change this for all games in Controls, or for one game in its own menu > Controls.
-- Test log: Settings > Test log > Share log makes one text file with buttons, sticks, screens, graphics driver and errors. It includes game names and stays on the device until you share it.
+- Test log: Settings > Updates and reports > Share log makes one text file with buttons, sticks, screens, graphics driver and errors. It includes game names and stays on the device until you share it.
 - Saved shaders: where a system supports it, shaders are saved while you play and prepared at the next start, with a progress window. New places can still add new ones. "Prepare all shaders (test)" also builds likely ones ahead of time from the files of a game; it only guesses right for a part of them.
 - PS2 BIOS: add a `.bin`, `.zip` or `.7z` dumped from your own console in Settings.
 - Graphics driver: bundled Mesa Turnip for Adreno 6xx/7xx through libadrenotools, the system driver, or any AdrenoTools package. On PowerVR phones with Android 15 or newer, experimental [FreePVR](https://github.com/freesilicon/mesa) builds can be downloaded and installed with one tap; DualWield checks each file against a fixed SHA-256. N64 has its own choice and its own bundled Turnip build, because ParaLLEl-RDP stays black on Adreno 740 with others. If a start crashes with a custom driver, that system uses the system driver next time.
@@ -32,17 +35,18 @@ A standalone DS, GBA (also GB/GBC), N64 and PS2 emulator for the AYN Thor and ot
 
 ## Launching from a frontend
 
-Component `dev.dualwield.emu/.LaunchActivity`. Pass the game as VIEW data (`content://` or `file://`) or as a path in the string extra `rom`. The optional extra `system` is `nds`, `gba`, `n64` or `ps2`.
+Component `dev.dualwield.emu/.LaunchActivity`. Pass the game as VIEW data (`content://` or `file://`) or as a path in the string extra `rom`. The optional extra `system` is `nds`, `gba`, `n64`, `ps2` or `xbox`.
 
     adb shell am start -n dev.dualwield.emu/.LaunchActivity -e system nds -e rom /sdcard/ROMs/nds/game.nds
 
-For iiSU, use Settings > "Add DualWield to iiSU" in the app. It adds DualWield to iiSU's emulator lists and keeps the originals in `/sdcard/DualWield/iisu-backup`. Restart the device afterwards, then choose DualWield in each console's settings.
+For iiSU, use Settings > Library and iiSU > "Add DualWield to iiSU" in the app. It adds DualWield to iiSU's emulator lists and keeps the originals in `/sdcard/DualWield/iisu-backup`. Restart the device afterwards, then choose DualWield in each console's settings.
 
 ## Building
 
 Needs JDK 17, Android SDK 35, NDK 27.2.12479018 and CMake 3.22.1.
 
     bash scripts/fetch_cores.sh          # prebuilt cores, Turnip and PS2 resources
+    bash scripts/build_hakux.sh          # Xbox core, on Linux with NDK r29
     ./gradlew assembleRelease            # arm64
     ./gradlew assembleDebug -Pabi=x86_64 # Android emulator; fetch_cores.sh x86_64 first, no PS2
 
@@ -50,4 +54,4 @@ Libretro nightlies are rolling builds. `scripts/SHA256SUMS` records the ones las
 
 ## License
 
-AGPL-3.0. Cores and drivers keep their own licenses: melonDS DS (GPL-3.0), mGBA (MPL-2.0), Mupen64Plus-Next (GPL-2.0), ARMSX2 (GPL-3.0), Mesa Turnip (MIT), libadrenotools (BSD-2-Clause). Widescreen codes come from [libretro-database](https://github.com/libretro/libretro-database) (CC BY-SA 4.0). The Inter typeface is under the SIL Open Font License (`licenses/Inter-OFL.txt`). The app lists every bundled component under Settings > Licenses; full texts and build scripts are in `licenses` and `scripts`.
+AGPL-3.0. Cores and drivers keep their own licenses: melonDS DS (GPL-3.0), mGBA (MPL-2.0), Mupen64Plus-Next (GPL-2.0), ARMSX2 (GPL-3.0), hakuX-lr (GPL-3.0) with FEX (MIT), Mesa Turnip (MIT), libadrenotools (BSD-2-Clause). Widescreen codes come from [libretro-database](https://github.com/libretro/libretro-database) (CC BY-SA 4.0). The Inter typeface is under the SIL Open Font License (`licenses/Inter-OFL.txt`). The app lists every bundled component under Settings > About > Licenses; full texts and build scripts are in `licenses` and `scripts`.

@@ -112,19 +112,6 @@ object Logs {
     fun clear() { dir.listFiles { f -> f.name.startsWith("game-") }?.forEach { it.delete() } }
 }
 
-/** Settings > Test log. */
-fun Activity.logMenu(selected: Int = 0, back: () -> Unit) {
-    val on = Logs.on(this)
-    var stay = false
-    fun again(i: Int) { stay = true; window.decorView.post { logMenu(i, back) } }
-    glassMenu("Test log", listOf(
-        MenuItem("Share log", null, "link") { stay = true; Logs.share(this) },
-        MenuItem("Record games", if (on) "On" else "Off", "check") { Logs.set(this, !on); again(1) },
-        MenuItem("Delete logs", null, "restart") { Logs.clear(); again(2) },
-    ), "Records buttons, sticks, screens, graphics driver and errors while you play. It includes the names of the games. " +
-        "Nothing is sent unless you share it or send a report.", selected) { window.decorView.post { window.decorView.post { if (!stay) back() } } }
-}
-
 /** Hands the finished log, and nothing else, to the app the user picked in the share sheet. */
 class LogProvider : ContentProvider() {
     companion object { const val NAME = "dualwield-log.txt" }

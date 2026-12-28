@@ -2,6 +2,7 @@ package dev.dualwield.emu
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.app.Presentation
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
@@ -37,7 +38,8 @@ class MainActivity : Activity() {
     private class Tab(val name: String, val title: String, val system: Sys?, val recent: Boolean = false)
     private val tabs = listOf(Tab("Recent", "Recently Played", null, true), Tab("All", "Library", null), Tab("DS", "Nintendo DS", Sys.NDS),
         Tab("GBA", "Game Boy Advance", Sys.GBA), Tab("N64", "Nintendo 64", Sys.N64), Tab("PS2", "PlayStation 2", Sys.PS2),
-        Tab("Switch", "Switch", Sys.SWITCH))
+        Tab("Switch", "Switch", Sys.SWITCH), Tab("Switch 2", "Switch 2", Sys.SWITCH2), Tab("Xbox", "Xbox", Sys.XBOX),
+        Tab("360", "Xbox 360", Sys.X360), Tab("PS4", "PlayStation 4", Sys.PS4))
     private var games = listOf<Store.Game>()
     private var shown = listOf<Store.Game>()
     private var recent = mapOf<String, Long>()
@@ -145,7 +147,7 @@ class MainActivity : Activity() {
             addView(HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; isFillViewport = true; addView(dock) })
         }
         grid.setPadding(side, dp(14), side, dp(if (wide) 92 else 150))
-        setContentView(FrameLayout(this).apply {
+        root = FrameLayout(this).apply {
             clipChildren = false
             addView(backdrop, FrameLayout.LayoutParams(-1, -1))
             addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -155,7 +157,8 @@ class MainActivity : Activity() {
                 bottom.setPadding(if (wide) dp(16) + i.left else i.left, dp(if (wide) 12 else 0), if (wide) dp(16) + i.right else i.right, i.bottom + dp(if (wide) 14 else 0))
                 insets
             }
-        })
+        }
+        setContentView(root)
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         select(tab)
         grid.requestFocus()
@@ -195,9 +198,12 @@ class MainActivity : Activity() {
         override fun onDisplayChanged(id: Int) {}
     }
 
+    /** To try the layout for one screen on a device with two: adb shell am start -n dev.dualwield.emu/.MainActivity --ez one_screen true. Debug builds only. */
+    private val oneScreen by lazy { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && intent.getBooleanExtra("one_screen", false) }
+
     private fun syncLower() {
         val mine = display?.displayId ?: Display.DEFAULT_DISPLAY
-        val target = if (!resumed) null
+        val target = if (!resumed || oneScreen) null
             else displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull { it.displayId != mine }
         if (target?.displayId != lower?.display?.displayId) {
             lower?.dismiss()
@@ -206,6 +212,8 @@ class MainActivity : Activity() {
         // With one screen, the player shrinks into the bar at the bottom.
         mini.visibility = if (lower != null) View.GONE else View.VISIBLE
         lower?.show(current)
+        // The other layout of Settings fits now.
+        if (resumed) panel?.let { if (it.popup != (lower != null)) it.close(now = true) }
     }
 
     /** The chosen game with its details, and play. Touch only; the controller stays with the library. */
@@ -304,6 +312,7 @@ class MainActivity : Activity() {
 
     /** A light tick when the D-pad or stick really moved the selection. The system moves focus after this returns. */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        panel?.let { if (it.key(e)) return true }
         if (e.action != KeyEvent.ACTION_DOWN || e.keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) return super.dispatchKeyEvent(e)
         val focus = currentFocus
         val at = grid.selectedItemPosition
@@ -318,7 +327,7 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_BUTTON_R1 -> { Feedback.give(Feedback.Kind.TAB); select((tab + 1) % tabs.size) }
             KeyEvent.KEYCODE_BUTTON_L1 -> { Feedback.give(Feedback.Kind.TAB); select((tab + tabs.size - 1) % tabs.size) }
             KeyEvent.KEYCODE_BUTTON_X -> if (e.repeatCount == 0) { Feedback.give(Feedback.Kind.TAP); shuffle() }
-            KeyEvent.KEYCODE_BUTTON_START -> if (e.repeatCount == 0) settings()
+            KeyEvent.KEYCODE_BUTTON_START -> if (e.repeatCount == 0) settings(controller = true)
             else -> return super.onKeyDown(code, e)
         }
         return true
@@ -412,36 +421,108 @@ class MainActivity : Activity() {
 
     private fun play(g: Store.Game) {
         Feedback.give(Feedback.Kind.LAUNCH)
-        thread { runCatching { LaunchActivity.start(this, g.file, g.system) }.onFailure { e -> runOnUiThread { message("Cannot start this game", e.message ?: "") } } }
+        panel?.close(now = true)
+        thread { runCatching { LaunchActivity.start(this, g.file, g.system) }.onFailure { e -> runOnUiThread {
+            if (e is External.Missing) glassMenu(e.app.name, listOf(
+                MenuItem("Open its page", null, "link") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.app.page))) },
+                MenuItem("Cancel", null, null) {}), e.message)
+            else message("Cannot start this game", e.message ?: "")
+        } } }
     }
 
     // ------------------------------------------------------------ settings
 
-    private fun settings(selected: Int = 0) {
-        val driver = driverLabel(null)
-        glassMenu("Settings", listOf(
-            MenuItem("Controls", "All systems", "remap") { controlsMenu { settings(0) } },
-            MenuItem("PS2 BIOS", null, "chip", ::biosMenu),
-            MenuItem("Graphics driver", driver, "driver") { chooseDriver(null) },
-            MenuItem("N64 graphics driver", driverLabel(Sys.N64), "driver") { chooseDriver(Sys.N64) },
-            MenuItem("Widescreen", if (Picture.wide(this)) "On" else "Off", "wide") { Picture.setWide(this, !Picture.wide(this)); settings(4) },
-            MenuItem("Match screen resolution", if (Picture.match(this)) "On" else "Off", "scale") { Picture.setMatch(this, !Picture.match(this)); settings(5) },
-            MenuItem("Interface sounds", if (Feedback.sounds(this)) "On" else "Off", "sound") { Feedback.setSounds(this, !Feedback.sounds(this)); settings(6) },
-            MenuItem("Interface haptics", Feedback.hapticsState(this), "haptics") { Feedback.setHaptics(this, !Feedback.haptics(this)); Feedback.give(Feedback.Kind.TAP); settings(7) },
-            MenuItem("Add DualWield to iiSU", null, "link", ::addToIisu),
-            MenuItem("Add a game folder", null, "folder", ::pickFolder),
-            MenuItem("Test log", if (Logs.on(this)) "On" else "Off", "info") { logMenu { settings(10) } },
-            MenuItem("Switch keys and firmware", if (Switch.hasKeys()) null else "Not set up", "chip", ::switchMenu),
-            MenuItem("Switch settings", null, "gear", ::switchSettings),
-            MenuItem("Switch mods", null, "folder") { modMenu() },
-            MenuItem("Update DualWield", Update.version(this), "download") { updateMenu() },
-            MenuItem("Report a problem", null, "link") { reportMenu { settings(15) } },
-            MenuItem("Licenses", null, "info") {
+    private var panel: SettingsView? = null
+    private lateinit var root: FrameLayout
+
+    /** Opens Settings, or closes them if they are open. [controller]: show the focus from the start. */
+    private fun settings(controller: Boolean = false) {
+        panel?.let { it.close(); return }
+        val focus = currentFocus
+        val two = lower != null
+        val below = (0 until root.childCount).map(root::getChildAt)
+        val view = SettingsView(this, categories(), two, controller || two || !window.decorView.isInTouchMode,
+            // What is below need not be drawn, focused or read out.
+            covered = { for (v in below) v.visibility = View.INVISIBLE },
+            closing = { for (v in below) v.visibility = View.VISIBLE; (focus ?: grid).requestFocus() },
+            closed = { root.removeView(panel); panel = null })
+        panel = view
+        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    /**
+     * Everything in Settings. A new system needs one more entry here. The rows that open a menu leave the panel as it is,
+     * so the user comes back to it when the menu closes.
+     */
+    private fun categories() = listOf(
+        SettingsCategory("controls", "Controls", "gamepad", 0xFFFF5C7A.toInt(), "Buttons and sticks", listOf(
+            SettingsItem("buttons", "Change buttons", "remap", "Choose which button does what.") { controlsMenu() },
+            SettingsItem("stick", "Left stick as D-pad", "pad", "Auto turns it on for games that need it.", { Controls.stickDpad(this).label }) {
+                Controls.setStickDpad(this, Controls.Companion.StickDpad.entries.let { it[(Controls.stickDpad(this).ordinal + 1) % it.size] })
+            },
+            SettingsItem("test", "Test buttons and sticks", "check") { testInput {} },
+        )),
+        SettingsCategory("picture", "Picture", "picture", 0xFFFF9A3D.toInt(), "Screen shape and sharpness", listOf(
+            SettingsItem.toggle("wide", "Widescreen", "wide", "Fills the screen. Many games also show a wider view.", { Picture.wide(this) }, { Picture.setWide(this, it) }),
+            SettingsItem.toggle("match", "Match screen resolution", "scale", "Draws N64 and PS2 games as sharp as your screen.", { Picture.match(this) }, { Picture.setMatch(this, it) }),
+        )),
+        SettingsCategory("drivers", "Graphics drivers", "driver", 0xFF2FD08F.toInt(), "Speed and fewer glitches", listOf(
+            SettingsItem("driver", "Graphics driver", "driver", "For all systems except N64.", { driverLabel(null) }) { chooseDriver(null) },
+            SettingsItem("driver-n64", "N64 graphics driver", "driver", null, { driverLabel(Sys.N64) }) { chooseDriver(Sys.N64) },
+        )),
+        SettingsCategory("ps2", "PlayStation 2", "disc", 0xFF4C86FF.toInt(), "BIOS from your own console", listOf(
+            SettingsItem("bios", "PS2 BIOS", "chip", "Games need one to start.") { biosMenu() },
+        )),
+        SettingsCategory("switch", "Switch", "handheld", 0xFFFF5340.toInt(), "Keys, speed, picture and mods", listOf(
+            SettingsItem("keys", "Keys and firmware", "chip", null, { if (Switch.hasKeys()) null else "Not set up" }) { Switch.second = false; switchMenu() },
+            SettingsItem("options", "Switch settings", "gear", "Speed, resolution, accuracy and language.") { Switch.second = false; switchSettings() },
+            SettingsItem("mods", "Mods", "folder", "Wide view, frame rate and more.") { Switch.second = false; modMenu() },
+        )),
+        SettingsCategory("switch2", "Switch 2", "handheld", 0xFFE0304E.toInt(), "Early test", listOf(
+            SettingsItem("keys2", "Keys and firmware", "chip", "Separate from the ones for Switch.", { if (Switch.hasKeys(true)) null else "Not set up" }) { Switch.second = true; switchMenu() },
+            SettingsItem("options2", "Switch 2 settings", "gear", "Speed, resolution, accuracy and language.") { Switch.second = true; switchSettings() },
+        ).let { own -> if (Switch.available(this, true)) own else listOf(appItem(Sys.SWITCH2)) }),
+        SettingsCategory("xbox", "Xbox", "disc", 0xFF3FB950.toInt(), "No BIOS needed", listOf(
+            SettingsItem("options-xbox", "Xbox settings", "gear", "Resolution, accuracy, sound and language.") {
+                XboxSettings(this) { title, items, note, at -> glassMenu(title, items, note, at) }.top()
+            },
+            SettingsItem("formats-xbox", "Games", "info", "Disc images of the first Xbox: .iso or .xiso."),
+        )),
+        SettingsCategory("others", "Xbox 360 and PS4", "link", 0xFF5B7CFA.toInt(), "Open in other apps", listOf(appItem(Sys.X360), appItem(Sys.PS4))),
+        SettingsCategory("feel", "Sound and feel", "sound", 0xFFB07BFF.toInt(), "Taps and sounds of the menus", listOf(
+            SettingsItem.toggle("sounds", "Interface sounds", "sound", null, { Feedback.sounds(this) }, { Feedback.setSounds(this, it) }),
+            SettingsItem.toggle("haptics", "Interface haptics", "haptics", null, { Feedback.haptics(this) }, { Feedback.setHaptics(this, it); Feedback.give(Feedback.Kind.TAP) },
+                { Feedback.hapticsState(this).takeIf { it != "On" && it != "Off" } }),
+        )),
+        SettingsCategory("library", "Library and iiSU", "shelf", 0xFF27BFE6.toInt(), "Where your games come from", listOf(
+            SettingsItem("folder", "Add a game folder", "folder", "ROMs folders on this device and the SD card are found by themselves.") { pickFolder() },
+            SettingsItem("iisu", "Add DualWield to iiSU", "link", "Then iiSU can start your games here.") { addToIisu() },
+        )),
+        SettingsCategory("updates", "Updates and reports", "download", 0xFF7CCB3F.toInt(), "New versions and help", listOf(
+            SettingsItem("update", "Check for an update", "download", "New versions come from DualWield's page on GitHub.", { Update.version(this) }) { checkUpdate() },
+            SettingsItem.toggle("auto", "Check automatically", "restart", null, { Update.auto(this) }, { Update.setAuto(this, it) }),
+            SettingsItem("report", "Report a problem", "report", "Sends the log of your last game.") { reportMenu {} },
+            SettingsItem.toggle("log", "Test log", "log", "Records buttons, sticks, screens, graphics driver and errors while you play. It includes the names of the games. " +
+                "Nothing is sent unless you share it or send a report.", { Logs.on(this) }, { Logs.set(this, it) }),
+            SettingsItem("share", "Share log", "share") { Logs.share(this) },
+            SettingsItem("clear", "Delete logs", "bin", null, { Logs.games().size.let { if (it == 0) "None" else "$it" } }) { Logs.clear() },
+        )),
+        SettingsCategory("about", "About", "info", 0xFF93A0BC.toInt(), "DualWield ${Update.version(this)}", listOf(
+            SettingsItem("version", "Version", "info", null, { Update.version(this) }),
+            SettingsItem("licenses", "Licenses", "log", "The free software DualWield is made of.") {
                 message("Licenses", "DualWield is free software under the GNU AGPL v3.\n\nCores: melonDS DS (GPLv3), mGBA (MPL 2.0), " +
-                    "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3), Eden (GPLv3).\n" +
+                    "Mupen64Plus-Next with ParaLLEl-RDP (GPLv2 and others), ARMSX2 / PCSX2 (GPLv3), Eden (GPLv3), Eglantine (GPLv3), hakuX-lr (GPLv3) with FEX (MIT).\n" +
                     "Graphics: Mesa Turnip (MIT), libadrenotools (BSD 2-Clause).\nFont: Inter (SIL Open Font License 1.1).\nWidescreen codes: libretro-database (CC BY-SA 4.0).")
             },
-        ), selected = selected)
+        )),
+    )
+
+    /** A system whose games open in an app of its own. */
+    private fun appItem(s: Sys): SettingsItem {
+        val app = External.apps.getValue(s)
+        return SettingsItem("app-${s.id}", app.name, "link", "Plays ${s.label} games. Tap to open its page.", { if (External.installed(this, s) != null) "Installed" else "Not installed" }) {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.page)))
+        }
     }
 
     private fun biosMenu() {
@@ -461,13 +542,13 @@ class MainActivity : Activity() {
     private fun switchMenu() {
         if (!Store.hasAccess(this)) { requestAccess(); return }
         val files = Switch.firmwareFiles()
-        glassMenu("Switch keys and firmware", listOf(
+        glassMenu(if (Switch.second) "Switch 2 keys and firmware" else "Switch keys and firmware", listOf(
             MenuItem("Keys", if (Switch.hasKeys()) "Added" else "Missing", "chip") { pickFile(REQ_SWITCH) },
             MenuItem("Firmware", if (files > 0) "Added" else "Only some games need it", "chip") { pickFile(REQ_SWITCH) },
         ), "Use the ones dumped from your own console: prod.keys, or a .zip with keys or firmware.")
     }
 
-    private fun switchSettings() = SwitchSettings.Menu(this, { title, items, note, at -> glassMenu(title, items, note, at) }, { settings(12) }) { _, _ -> }.top()
+    private fun switchSettings() = SwitchSettings.Menu(this, { title, items, note, at -> glassMenu(title, items, note, at) }, {}) { _, _ -> }.top()
 
     /** Off the main thread: mods with many files take a moment. */
     private fun modMenu(selected: Int = 0) {
@@ -543,7 +624,7 @@ class MainActivity : Activity() {
     private fun chooseDriver(s: Sys?) {
         val now = Driver.selected(this, s)
         fun item(label: String, id: String, note: String? = null) =
-            MenuItem(label, note, if (id == now) "check" else null) { Driver.select(this, id, s); settings(if (s == null) 2 else 3) }
+            MenuItem(label, note, if (id == now) "check" else null) { Driver.select(this, id, s) }
         val items = mutableListOf<MenuItem>()
         if (Driver.isAdreno()) {
             items += if (s == Sys.N64) item("Mesa Turnip T30", Driver.TURNIP_N64, "Recommended") else item("Mesa Turnip 26.0", Driver.TURNIP, "Recommended")
@@ -587,21 +668,13 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ update
 
-    private fun updateMenu(selected: Int = 0) {
-        glassMenu("Update DualWield", listOf(
-            MenuItem("Check now", null, "download") { checkUpdate() },
-            MenuItem("Check automatically", if (Update.auto(this)) "On" else "Off", "check") { Update.setAuto(this, !Update.auto(this)); updateMenu(1) },
-            MenuItem("Back", null, null) { settings(14) },
-        ), "You have version ${Update.version(this)}. New versions come from DualWield's page on GitHub.", selected)
-    }
-
     private fun checkUpdate() {
         val toast = Toast.makeText(applicationContext, "Checking for an update", Toast.LENGTH_SHORT).apply { show() }
         thread {
             val r = runCatching { Update.find(this) }
             runOnUiThread {
                 toast.cancel()
-                r.onSuccess { if (it == null) message("No update", "Version ${Update.version(this)} is the newest one.") else offer(it, "Cancel") { updateMenu() } }
+                r.onSuccess { if (it == null) message("No update", "Version ${Update.version(this)} is the newest one.") else offer(it, "Cancel") {} }
                     .onFailure { message("That did not work", it.message ?: "Unknown error") }
             }
         }

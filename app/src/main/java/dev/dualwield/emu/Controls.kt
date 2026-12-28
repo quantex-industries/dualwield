@@ -418,7 +418,7 @@ private fun Activity.captureInput(label: String, done: (String?) -> Unit) {
 }
 
 /** Shows what the controller really sends, to tell a controller problem from a game that ignores the sticks. */
-private fun Activity.testInput(done: () -> Unit) {
+internal fun Activity.testInput(done: () -> Unit) {
     val dialog = object : InputDialog(this, "Test buttons and sticks", "Move a stick or press a button", "Back or a tap closes this") {
         private var button = "none yet"
         private var axes = "Sticks: nothing received yet"

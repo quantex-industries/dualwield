@@ -47,25 +47,49 @@ enum class Sys(
         )),
     /** Has its own engine instead of a libretro core; see SwitchEngine for its options. */
     SWITCH("switch", "Switch", "", setOf("nsp", "xci", "nro"),
-        setOf("switch", "nintendo switch", "nintendoswitch", "ns", "nx", "nintendo - nintendo switch"), mapOf());
+        setOf("switch", "nintendo switch", "nintendoswitch", "ns", "nx", "nintendo - nintendo switch"), mapOf()),
+    /** The same kind of engine in a newer version, which also starts games of the first console. */
+    SWITCH2("switch2", "Switch 2", "", setOf("nup", "nx", "nsp", "xci"),
+        setOf("switch2", "switch 2", "nintendo switch 2", "nintendoswitch2", "ns2", "nintendo - nintendo switch 2"), mapOf()),
+    XBOX("xbox", "Xbox", "hakux", setOf("iso", "xiso", "chd"),
+        setOf("xbox", "xbox classic", "original xbox", "microsoft xbox", "microsoft - xbox"),
+        mapOf("hakux_network" to "disabled", "hakux_rumble" to "enabled")),
+    /** These two are started in an app of their own, see [External]. */
+    X360("xbox360", "Xbox 360", "", setOf("iso", "xex", "zar"),
+        setOf("xbox360", "xbox 360", "x360", "microsoft xbox 360", "microsoft - xbox 360"), mapOf()),
+    PS4("ps4", "PlayStation 4", "", setOf(),
+        setOf("ps4", "playstation 4", "playstation4", "sony - playstation 4"), mapOf());
+
+    /** Both use an engine of the Switch family instead of a libretro core. */
+    val isSwitch get() = this == SWITCH || this == SWITCH2
 
     companion object {
         val ARCHIVES = setOf("zip", "7z")
+        /** Consoles whose games are small enough to sit in archives, and whose file names say what they are. */
+        private val CARTRIDGES = listOf(NDS, GBA, N64)
+        private val DISCS = listOf(PS2, XBOX, X360)
 
         fun byId(id: String?): Sys? {
             val k = id?.trim()?.lowercase() ?: return null
             return entries.firstOrNull { it.id == k || k in it.folders }
         }
 
-        /** Disc images are ambiguous (PSP, GameCube, ...), so they count as PS2 only inside a PS2 folder. */
+        /**
+         * Disc images are ambiguous (PSP, GameCube, ...), so they count as PS2 only inside a PS2 folder.
+         * Xbox discs say themselves which of the two consoles they are for.
+         */
         fun detect(file: File): Sys? {
             val ext = file.extension.lowercase()
             val folder = generateSequence(file.parentFile) { it.parentFile }.take(4)
                 .firstNotNullOfOrNull { byId(it.name) }
-            if (ext in ARCHIVES) return folder?.takeIf { it != PS2 && it != SWITCH }
-            if (ext in SWITCH.extensions) return if (Switch.isAddOn(file)) null else SWITCH
-            entries.firstOrNull { it != PS2 && ext in it.extensions }?.let { return it }
-            return if (folder == PS2 && ext in PS2.extensions) PS2 else null
+            if (ext in ARCHIVES) return folder?.takeIf { it in CARTRIDGES }
+            if (file.name == "eboot.bin") return if (External.ps4Info(file).isFile) PS4 else null
+            if (ext == "nup" || (ext == "nx" && folder?.isSwitch == true)) return if (Switch.isAddOn(file)) null else SWITCH2
+            if (ext in SWITCH.extensions) return if (Switch.isAddOn(file)) null else if (folder == SWITCH2 || Switch.isSecond(file)) SWITCH2 else SWITCH
+            CARTRIDGES.firstOrNull { ext in it.extensions }?.let { return it }
+            if (ext == "xex") return if (file.name.equals("default.xex", true)) X360 else null
+            if (folder != PS2 && (ext == "iso" || ext == "xiso")) Disc.xbox(file)?.let { return it }
+            return folder?.takeIf { it in DISCS && ext in it.extensions }
         }
 
         /** For files a frontend hands over explicitly: looks inside archives and accepts any disc image as PS2. */
@@ -75,7 +99,7 @@ enum class Sys(
             if (ext in ARCHIVES) return runCatching {
                 Store.archiveNames(file).firstNotNullOfOrNull { n ->
                     val x = n.substringAfterLast('.', "").lowercase()
-                    entries.firstOrNull { it != PS2 && it != SWITCH && x in it.extensions }
+                    CARTRIDGES.firstOrNull { x in it.extensions }
                 }
             }.getOrNull()
             return if (ext in PS2.extensions) PS2 else null

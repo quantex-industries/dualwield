@@ -75,7 +75,8 @@ class GameActivity : Activity() {
         if (path == null) { finish(); return }
         rom = File(path)
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
-        engine = if (sys == Sys.SWITCH) SwitchEngine(this, ::screenShape, ::onNativeEvent) else CoreEngine
+        Switch.second = sys == Sys.SWITCH2
+        engine = if (sys.isSwitch) SwitchEngine(this, ::screenShape, ::onNativeEvent) else CoreEngine
         val p = Store.prefs(this)
         swap = p.getBoolean("swap_${sys.id}", false)
         input = InputMapper(engine, Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
@@ -86,7 +87,7 @@ class GameActivity : Activity() {
             holder.addCallback(SurfaceLink(0))
             setOnTouchListener { _, e -> touch(0, e) }
         }
-        if (sys == Sys.SWITCH) loading = Loading(this, Store.Game(rom, sys))
+        if (sys.isSwitch) loading = Loading(this, Store.Game(rom, sys))
         setContentView(FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(view); loading?.let { addView(it) } })
         hideBars()
 
@@ -109,7 +110,7 @@ class GameActivity : Activity() {
 
     /** Off the main thread: unzipping and driver installation can take a moment. */
     private fun boot() {
-        if (sys == Sys.SWITCH && SwitchSettings.on(this, SwitchSettings.SUSTAINED) && getSystemService(PowerManager::class.java).isSustainedPerformanceModeSupported)
+        if (sys.isSwitch && SwitchSettings.on(this, SwitchSettings.SUSTAINED) && getSystemService(PowerManager::class.java).isSustainedPerformanceModeSupported)
             ui.post { window.setSustainedPerformanceMode(true) }
         Store.prepareFolders()
         if (sys == Sys.PS2) Store.installPs2Resources(this)
@@ -318,7 +319,7 @@ class GameActivity : Activity() {
     private fun wideItem(action: () -> Unit): MenuItem {
         val kind = when {
             !Picture.wide(this) -> "Off"
-            sys == Sys.PS2 || (sys == Sys.SWITCH && screenShape() <= SwitchEngine.WIDE) -> "On"
+            sys == Sys.PS2 || (sys.isSwitch && screenShape() <= SwitchEngine.WIDE) -> "On"
             wideCode != null || (engine as? SwitchEngine)?.wideView == true -> "On, wider view"
             else -> "On, stretched"
         }
@@ -349,7 +350,7 @@ class GameActivity : Activity() {
     } }
 
     private fun showOptions(selected: Int = 0) {
-        if (sys == Sys.SWITCH) {
+        if (sys.isSwitch) {
             var told = false
             SwitchSettings.Menu(this, { title, items, note, at -> ui.post { dialog(title, items, at, note) } }, null) { o, v ->
                 engine.setOption(o.key, v)

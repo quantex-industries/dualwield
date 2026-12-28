@@ -16,6 +16,15 @@
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- Other emulators that DualWield can start a game in. -->
+    <queries>
+        <package android:name="xendroid.compose.fork" />
+        <package android:name="xendroid.compose" />
+        <package android:name="dev.eglantine.eglantine_emulator" />
+        <package android:name="com.bachatas4.android.github" />
+        <package android:name="com.bachatas4.android" />
+    </queries>
+
     <application
         android:label="DualWield"
         android:icon="@drawable/ic_launcher"
@@ -62,6 +71,9 @@
 
         <!-- Only reachable through the share sheet, for the one log file the user shares. -->
         <provider android:name=".LogProvider" android:authorities="${applicationId}.logs"
+            android:exported="false" android:grantUriPermissions="true" />
+        <!-- Only for the one game that DualWield hands to another emulator. -->
+        <provider android:name=".GameProvider" android:authorities="${applicationId}.games"
             android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

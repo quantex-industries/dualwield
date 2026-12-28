@@ -48,7 +48,13 @@ object Store {
 
     fun extraFolders(c: Context): Set<String> = prefs(c).getStringSet("folders", emptySet())!!
 
-    data class Game(val file: File, val system: Sys) { val title = cleanTitle(file.nameWithoutExtension) }
+    data class Game(val file: File, val system: Sys) {
+        val title = when {
+            system == Sys.PS4 -> External.ps4(file)["TITLE"]?.trim()?.ifEmpty { null } ?: file.parentFile!!.name
+            system == Sys.X360 && file.extension.equals("xex", true) -> cleanTitle(file.parentFile!!.name)
+            else -> cleanTitle(file.nameWithoutExtension)
+        }
+    }
 
     /** "Some_Game (USA) [!]" becomes "Some Game". */
     fun cleanTitle(name: String): String =
@@ -72,7 +78,7 @@ object Store {
             v.listFiles { f -> f.isDirectory && (f.name.lowercase() in names || Sys.byId(f.name) != null) }?.toList().orEmpty()
         } + extraFolders(c).map(::File)
         return roots.asSequence()
-            .flatMap { it.walkTopDown().maxDepth(5).onEnter { d -> !d.name.startsWith(".") } }
+            .flatMap { it.walkTopDown().maxDepth(5).onEnter { d -> !d.name.startsWith(".") && !(d.parentFile?.let { p -> File(p, "eboot.bin").isFile } ?: false) } }
             .filter { it.isFile && !it.name.startsWith(".") }
             .mapNotNull { f -> Sys.detect(f)?.let { Game(f, it) } }
             .distinctBy { it.file.path }

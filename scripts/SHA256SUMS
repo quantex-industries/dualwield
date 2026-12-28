@@ -9,3 +9,5 @@ c83f4b79f32166d3596cbaae73cb8df8b66d2ee5782ca64e316e35bb1f5de5b1 *app/src/main/a
 e634db0f929e2205e95511c769071817d0390180ec72c8e690bc76375e813715 *app/src/main/assets/turnip.zip
 f65b2d3353fd4aa7190bb5426b94468e99ffea7a58a830bc0c4651db89353227 *app/src/main/assets/turnip_n64.zip
 bbff7624e98c4e909cd06a4c6ef66b363f1a8adf959083ea79e37ba3698b863a *app/src/main/jniLibs/arm64-v8a/libyuzu-android.so
+1a8ea83c62d5ca671e84f9b3ce167cec8be231284932a2569cc2be23dcec9343 *app/src/main/jniLibs/arm64-v8a/libcore_hakux.so
+507e99161bc1d2b2b5c7258abc5c70b8a6147ba3cf6b8730bd669985ec374b2d *app/src/main/jniLibs/arm64-v8a/libeglantine.so

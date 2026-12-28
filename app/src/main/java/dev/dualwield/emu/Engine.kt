@@ -8,6 +8,7 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.Surface
 import android.widget.EditText
+import org.yuzu.yuzu_emu.EngineLibrary
 import org.yuzu.yuzu_emu.NativeLibrary
 import org.yuzu.yuzu_emu.features.input.NativeInput
 import org.yuzu.yuzu_emu.features.input.Rumble
@@ -58,6 +59,7 @@ object CoreEngine : Engine {
 /** Runs Switch games with Eden's engine. It draws to one window, so swapping screens hands it the other one. */
 class SwitchEngine(private val activity: Activity, private val screen: () -> Float, private val event: (Int, String) -> Unit) : Engine, NativeLibrary.Host {
     override val libretro = false
+    private val second = Switch.second
     private val lock = ReentrantLock(); private val changed = lock.newCondition()
     private val surfaces = arrayOfNulls<Surface>(2)
     private var shown: Surface? = null
@@ -75,6 +77,7 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
     /** Blocks until the game ends. */
     fun play(game: File, title: String, driverDir: String, driverName: String) {
         val libs = activity.applicationInfo.nativeLibraryDir + "/"
+        if (second) EngineLibrary.name = EngineLibrary.SECOND
         NativeLibrary.host = this
         NativeLibrary.setAppDirectory(Switch.dir.path)
         NativeConfig.initializeGlobalConfig()
@@ -132,7 +135,7 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
 
     /** The wish holds for one start, so that a crash can not come back at every start. */
     private fun prepareShaders() {
-        if (id.isEmpty()) return
+        if (id.isEmpty() || second) return
         prepare.delete()
         if (!SwitchSettings.on(activity, SwitchSettings.PREPARE)) return
         SwitchSettings.set(activity, SwitchSettings.PREPARE, "false")
@@ -197,7 +200,7 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
 
     private fun prepareWide() {
         shape()
-        if (id.isEmpty()) return
+        if (id.isEmpty() || second) return
         val wanted = (aspect() == 4 || aspect() < 0 && fill) && screen() > WIDE
         wideView = wanted && SwitchMods.hasWide(id, version)
         SwitchMods.setWide(id, screen().takeIf { wideView })
@@ -329,14 +332,22 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
 
 /** The user's own console files, and the updates and DLC that belong to a game. */
 object Switch {
-    val dir get() = File(Store.system, "switch")
-    private val keys get() = File(dir, "keys")
-    private val firmware get() = File(dir, "nand/system/Contents/registered")
-    private val TITLE = Regex("\\[(01[0-9A-Fa-f]{14})\\]")
+    /** True while a game runs in the newer engine, or while its settings are open in the library. Its files are kept apart, because it writes them in its own way. */
+    @Volatile var second = false
+    val dir get() = dir(second)
+    fun dir(second: Boolean) = File(Store.system, if (second) "switch2" else "switch")
+    private val TITLE = Regex("\\[(0[14][0-9A-Fa-f]{14})\\]")
 
-    fun available(a: android.content.Context) = File(a.applicationInfo.nativeLibraryDir, "libyuzu-android.so").exists()
-    fun hasKeys() = File(keys, "prod.keys").length() > 0
-    fun firmwareFiles() = firmware.listFiles()?.size ?: 0
+    private fun keys(second: Boolean) = File(dir(second), "keys")
+    private fun firmware(second: Boolean) = File(dir(second), "nand/system/Contents/registered")
+
+    fun available(a: android.content.Context, second: Boolean = false) =
+        File(a.applicationInfo.nativeLibraryDir, if (second) "lib${EngineLibrary.SECOND}.so" else "libyuzu-android.so").exists()
+    fun hasKeys(second: Boolean = this.second) = File(keys(second), "prod.keys").length() > 0
+    fun firmwareFiles(second: Boolean = this.second) = firmware(second).listFiles()?.size ?: 0
+
+    /** Titles of the newer console begin with 04. */
+    fun isSecond(f: File) = titleId(f.name)?.startsWith("04") == true
 
     private fun titleId(name: String) = TITLE.find(name)?.groupValues?.get(1)?.lowercase()
 
@@ -369,7 +380,8 @@ object Switch {
     }
 
     /** Accepts prod.keys or title.keys themselves, or a zip with keys, firmware (.nca files) or both. Returns what was added. */
-    fun install(file: File): String {
+    fun install(file: File, second: Boolean = this.second): String {
+        val keys = keys(second); val firmware = firmware(second)
         val head = file.inputStream().use { i -> ByteArray(2).also { i.read(it) } }
         if (head[0] != 'P'.code.toByte() || head[1] != 'K'.code.toByte()) {
             check(isKeys(file)) { "That is neither a key file nor a zip with keys or firmware." }
@@ -377,7 +389,7 @@ object Switch {
             keys.mkdirs(); file.copyTo(File(keys, name), true)
             return "$name was added."
         }
-        val tmp = File(dir, "import").apply { deleteRecursively(); mkdirs() }
+        val tmp = File(dir(second), "import").apply { deleteRecursively(); mkdirs() }
         try {
             var nca = 0
             var key = 0

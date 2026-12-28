@@ -106,7 +106,27 @@ bool Presenter::createDevice(const retro_hw_render_context_negotiation_interface
     if (er < 0 || n == 0) { LOGE("No Vulkan device (result %d, count %u)", (int)er, n); return false; }
 
     bool made = false;
-    if (neg && neg->create_device) {
+    if (neg && neg->interface_version >= 2 && neg->create_device2) {
+        // The core fills in what it needs, and only the extension for the windows is added.
+        auto wrap = [](VkPhysicalDevice gpu, void*, const VkDeviceCreateInfo* want) -> VkDevice {
+            VkDeviceCreateInfo d = *want;
+            std::vector<const char*> exts(d.ppEnabledExtensionNames, d.ppEnabledExtensionNames + d.enabledExtensionCount);
+            if (std::none_of(exts.begin(), exts.end(), [](const char* e) { return !strcmp(e, VK_KHR_SWAPCHAIN_EXTENSION_NAME); }))
+                exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+            d.enabledExtensionCount = (uint32_t)exts.size();
+            d.ppEnabledExtensionNames = exts.data();
+            VkDevice device = VK_NULL_HANDLE;
+            check(vkCreateDevice(gpu, &d, nullptr, &device), "vkCreateDevice");
+            return device;
+        };
+        retro_vulkan_context ctx{};
+        made = neg->create_device2(&ctx, instance_, gpu_, VK_NULL_HANDLE, vkGetInstanceProcAddr, wrap, nullptr);
+        if (!made) { LOGE("Core could not create its Vulkan device"); return false; }
+        gpu_ = ctx.gpu;
+        device_ = ctx.device;
+        queue_ = ctx.queue;
+        family_ = ctx.queue_family_index;
+    } else if (neg && neg->create_device) {
         const char* devExts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
         VkPhysicalDeviceFeatures features{};
         retro_vulkan_context ctx{};

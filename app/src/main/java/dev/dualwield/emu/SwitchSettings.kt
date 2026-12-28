@@ -89,7 +89,7 @@ object SwitchSettings {
     )
     private val COVERED = PRESETS.flatMap { it.second.keys }.toSet() + "cpu_backend"
 
-    private fun name(key: String) = "opt_${Sys.SWITCH.id}/$key"
+    private fun name(key: String) = "opt_${(if (Switch.second) Sys.SWITCH2 else Sys.SWITCH).id}/$key"
     fun value(c: Context, o: SwitchOption) = Store.prefs(c).getString(name(o.key), null)?.takeIf { v -> o.values.any { it.first == v } } ?: o.standard
     fun value(c: Context, key: String) = value(c, all.first { it.key == key })
     fun on(c: Context, key: String) = value(c, key) == "true"
@@ -113,7 +113,7 @@ object SwitchSettings {
             }
             items += MenuItem("Reset all to standard", null, "restart") { for (o in all) put(o, o.standard); top() }
             back?.let { items += MenuItem("Back", null, null, it) }
-            opener.open("Switch settings", items, "Settings marked with * apply the next time a game starts.", selected)
+            opener.open(if (Switch.second) "Switch 2 settings" else "Switch settings", items, "Settings marked with * apply the next time a game starts.", selected)
         }
 
         private fun put(o: SwitchOption, v: String) { if (value(a, o) != v) { set(a, o, v); changed(o, v) } }
@@ -154,7 +154,7 @@ object SwitchMods {
     data class Mod(val id: String, val name: String, val enabled: Boolean)
 
     /** Title id to name, of the games that were started so far. */
-    fun games(): Map<String, String> = runCatching { known.readLines().filter { '\t' in it }.associate { it.substringBefore('\t') to it.substringAfter('\t') } }.getOrDefault(emptyMap())
+    fun games(from: File = known): Map<String, String> = runCatching { from.readLines().filter { '\t' in it }.associate { it.substringBefore('\t') to it.substringAfter('\t') } }.getOrDefault(emptyMap())
 
     fun remember(id: String, title: String) {
         val all = games()
