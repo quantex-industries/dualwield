@@ -35,22 +35,20 @@ import kotlin.math.ceil
 import kotlin.math.min
 
 /**
- * The Settings screen, laid over the whole window. With one screen the categories are a [CoverFlow]; with two they are
- * tiles in a glass popup ([TileGrid]). A category grows into a [SettingsPanel]. The panel stays while menus and dialogs
+ * The Settings screen, laid over the whole window. The categories are tiles in
+ * a glass popup ([TileGrid]). A category grows into a [SettingsPanel]. The panel stays while menus and dialogs
  * are open above it, so the user always comes back to the same place. [covered] runs when nothing below is visible any
  * more, [closing] when the library has to show again, and [closed] when the view can be removed.
  */
 @SuppressLint("ViewConstructor")
 class SettingsView(
-    private val a: Activity, private val cats: List<SettingsCategory>, val popup: Boolean, controller: Boolean,
+    private val a: Activity, private val cats: List<SettingsCategory>, controller: Boolean,
     private val covered: () -> Unit, private val closing: () -> Unit, private val closed: () -> Unit,
 ) : FrameLayout(a) {
     private val d = resources.displayMetrics.density
     private val animate get() = ValueAnimator.areAnimatorsEnabled()
-    private val home: SettingsHome = if (popup) TileGrid(a, cats, ::open, ::back) else CoverFlow(a, cats, ::moved, ::open)
+    private val home: SettingsHome = TileGrid(a, cats, ::open, ::back)
     private val panel = SettingsPanel(a, ::back)
-    private val heading: TextView? = if (popup) null else a.label("Settings", 34f, 800)
-    private val exit: RoundGlass? = if (popup) null else RoundGlass(a, "close", "Close settings") { back() }
     private var frost: Frost? = null
     private var opened = -1
     private var progress = 0f       // of the open category
@@ -77,8 +75,6 @@ class SettingsView(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         accessibilityPaneTitle = "Settings"
         addView(home, LayoutParams(-1, -1))
-        heading?.let { it.isAccessibilityHeading = true; addView(it, LayoutParams(-2, -2)) }
-        exit?.let { addView(it, LayoutParams(a.dp(48), a.dp(48), Gravity.END)) }
         addView(panel, LayoutParams(-1, -2, Gravity.CENTER))
         panel.visibility = INVISIBLE
         ring = controller
@@ -93,11 +89,7 @@ class SettingsView(
     private fun inset(i: WindowInsets) {
         val r = if (Build.VERSION.SDK_INT >= 30) i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).let { Rect(it.left, it.top, it.right, it.bottom) }
             else Rect(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom)
-        val side = a.dp(28)
-        heading?.layoutParams = LayoutParams(-2, -2).apply { setMargins(side + r.left, a.dp(18) + r.top, 0, 0) }
-        exit?.layoutParams = LayoutParams(a.dp(48), a.dp(48), Gravity.END).apply { setMargins(0, a.dp(14) + r.top, a.dp(20) + r.right, 0) }
         home.setPadding(r.left, r.top, r.right, r.bottom)
-        (home as? CoverFlow)?.head = r.top + a.dp(66)
         val gap = a.dp(14)
         panel.layoutParams = LayoutParams(-1, -2, Gravity.CENTER).apply { setMargins(gap + r.left, gap + r.top, gap + r.right, gap + r.bottom) }
     }
@@ -111,35 +103,28 @@ class SettingsView(
         val f = frost ?: return
         if (width == 0 || height == 0) return
         picture.shader = f.shader(false, width, height)
-        shadeTop.shader = if (popup) LinearGradient(0f, 0f, 0f, height.toFloat(), 0x99000000.toInt(), 0xCC000000.toInt(), Shader.TileMode.CLAMP)
-            else LinearGradient(0f, 0f, 0f, height.toFloat(), intArrayOf(0xFF000000.toInt(), 0xF0000000.toInt(), 0x9E000000.toInt(), 0xFF000000.toInt()), floatArrayOf(0f, 0.12f, 0.36f, 0.68f), Shader.TileMode.CLAMP)
+        shadeTop.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), 0x99000000.toInt(), 0xCC000000.toInt(), Shader.TileMode.CLAMP)
         home.glass(f, width, height)
-        exit?.glass(f, width, height)
         panel.glass(f, width, height)
         invalidate()
     }
 
-    /** The library, dark and out of focus, and a glow in the colour of the category in front. */
+    /** The library, dark and out of focus, and a glow in the colour of the open category. */
     override fun onDraw(c: Canvas) {
         c.drawColor(BG)
         if (frost == null) return
         c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), picture)
         c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shadeTop)
-        val reach = maxOf(width, height) * if (popup) 0.4f else 0.45f
-        for (i in glows.indices) {
-            val near = if (popup) (if (i == opened) progress else 0f) else (home as CoverFlow).front(i)
-            if (near <= 0f) continue
-            glow.shader = glows[i]
-            glow.alpha = (near * if (popup) 130 else 255).toInt()
-            val s = c.save()
-            c.translate(width / 2f, height * 0.44f)
-            c.scale(reach, reach)
-            c.drawCircle(0f, 0f, 1f, glow)
-            c.restoreToCount(s)
-        }
+        val reach = maxOf(width, height) * 0.4f
+        if (opened < 0 || progress <= 0f) return
+        glow.shader = glows[opened]
+        glow.alpha = (progress * 130).toInt()
+        val s = c.save()
+        c.translate(width / 2f, height * 0.44f)
+        c.scale(reach, reach)
+        c.drawCircle(0f, 0f, 1f, glow)
+        c.restoreToCount(s)
     }
-
-    private fun moved() = invalidate()
 
     // ------------------------------------------------------------ coming and going
 
@@ -186,7 +171,7 @@ class SettingsView(
         Feedback.give(Feedback.Kind.OPEN)
         home.choose(i, false)
         home.place(i, card)
-        fill(i, home.corner(), CardFace(a, cats[i], card.width().toInt(), card.height().toInt(), !popup))
+        fill(i, home.corner(), CardFace(a, cats[i], card.width().toInt(), card.height().toInt()))
     }
 
     /** Shows category [i] in the panel, which grows out of [card]. */
@@ -197,7 +182,6 @@ class SettingsView(
         panel.show(cats[i], ::refresh)
         panel.start(card, corner, face)
         home.hide(i)
-        exit?.isEnabled = false
         run(0f, 1f, if (first) 430 else 300, OUT) { k ->
             panel.grow(k)
             if (first) reveal(k)
@@ -207,8 +191,6 @@ class SettingsView(
     private fun reveal(k: Float) {
         progress = k.coerceIn(0f, 1f)
         home.away(progress)
-        heading?.alpha = 1 - progress
-        exit?.alpha = 1 - progress
         invalidate()
     }
 
@@ -219,10 +201,9 @@ class SettingsView(
         Feedback.give(Feedback.Kind.BACK)
         val i = opened
         home.place(i, card)
-        panel.start(card, home.corner(), CardFace(a, cats[i], card.width().toInt(), card.height().toInt(), !popup))
+        panel.start(card, home.corner(), CardFace(a, cats[i], card.width().toInt(), card.height().toInt()))
         val k0 = progress
         opened = -1
-        exit?.isEnabled = true
         requestFocus()
         run(k0, 0f, 300, IN, { panel.visibility = INVISIBLE; home.hide(-1) }) { k -> panel.grow(k); reveal(k) }
     }
@@ -255,7 +236,7 @@ class SettingsView(
     /** Not a click listener: this view can have the focus, and Android spends the first tap on moving that. */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_UP && live && (popup || opened >= 0)) back()
+        if (e.actionMasked == MotionEvent.ACTION_UP && live) back()
         return true
     }
 
@@ -618,11 +599,11 @@ internal class SettingsPanel(c: Context, onBack: () -> Unit) : FrameLayout(c) {
     }
 }
 
-/** The popup for devices with two screens: one pane of glass with a large tile for each category. */
+/** One pane of glass with a large tile for each category. */
 @SuppressLint("ViewConstructor")
 internal class TileGrid(c: Context, private val cats: List<SettingsCategory>, private val open: (Int) -> Unit, onClose: () -> Unit) : SettingsHome(c) {
     private val d = resources.displayMetrics.density
-    private val tiles = cats.mapIndexed { i, cat -> GlassCard(c, this, i, cat, false).apply { setOnClickListener { index = i; open(i) } } }
+    private val tiles = cats.mapIndexed { i, cat -> GlassCard(c, this, i, cat).apply { setOnClickListener { index = i; open(i) } } }
     private val title = c.label("Settings", 26f, 750).apply { isAccessibilityHeading = true }
     private val exit = RoundGlass(c, "close", "Close settings", onClose)
     private val glass = FrostedGlass(c, 0xFF8E96AB.toInt(), 0.10f, 0.26f)

@@ -55,6 +55,9 @@ open class LiquidGlass(c: Context, private val backdrop: Backdrop, private val c
     private val here = IntArray(2)
     private val there = IntArray(2)
     private var radius = 0f
+    /** Shows the focus ring, for views that keep a focus of their own. */
+    var ringed = false
+        set(v) { if (field != v) { field = v; invalidate() } }
 
     init {
         setWillNotDraw(false)
@@ -110,7 +113,7 @@ open class LiquidGlass(c: Context, private val backdrop: Backdrop, private val c
         c.drawRoundRect(box, radius, radius, tint)
         box.inset(rim.strokeWidth / 2, rim.strokeWidth / 2)
         c.drawRoundRect(box, radius, radius, rim)
-        if (isFocused) {
+        if (isFocused || ringed) {
             box.inset(d, d)
             ring.color = if (solid) ACCENT else -1
             c.drawRoundRect(box, radius, radius, ring)
@@ -234,6 +237,7 @@ class GlassTabs(c: Context, b: Backdrop, names: List<String>, private val onPick
     }
 
     fun pick(i: Int) { at = i; move(true) }
+    fun tab(i: Int): View = row.getChildAt(i)
 
     private fun move(animate: Boolean) {
         val v = row.getChildAt(at) ?: return

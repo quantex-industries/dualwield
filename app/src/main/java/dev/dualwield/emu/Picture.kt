@@ -17,6 +17,10 @@ import java.io.RandomAccessFile
  * resolution only, so there it just scales the pixels to exact screen size.
  */
 object Picture {
+    /** The library as covers to flick through while the screen is sideways. With two screens, only if the user wants it. */
+    fun coverFlow(c: Context, two: Boolean) = Store.prefs(c).getBoolean("cover_flow", !two)
+    fun setCoverFlow(c: Context, on: Boolean) = Store.prefs(c).edit().putBoolean("cover_flow", on).commit()
+
     fun wide(c: Context) = Store.prefs(c).getBoolean("widescreen", true)
     fun match(c: Context) = Store.prefs(c).getBoolean("match_screen", true)
     fun setWide(c: Context, on: Boolean) { Store.prefs(c).edit().putBoolean("widescreen", on).commit() }

@@ -265,7 +265,7 @@ class GameActivity : Activity() {
     }
 
     private fun toggleFast() { fast = !fast; engine.setFastForward(fast); bottom?.refresh() }
-    private fun stateFile(n: Int = slot) = File(Store.states(sys), "${rom.nameWithoutExtension}.state$n")
+    private fun stateFile(n: Int = slot) = Saves.file(Store.Game(rom, sys), n)
     private fun saveState() {
         if (!engine.libretro) return
         if (!swap) NowPlaying.snapshot(view, stateFile()) { bottom?.refresh() }
@@ -436,6 +436,8 @@ class GameActivity : Activity() {
             if ((type == EV_RUNNING && !preparingAgain) || type == EV_FATAL) loading?.let { (it.parent as? FrameLayout)?.removeView(it); loading = null }
             when (type) {
                 EV_MESSAGE -> { toast(text); bottom?.refresh() }
+                // The library asked for a saved moment. Cores can take one only when the game really runs.
+                EV_RUNNING -> intent.getIntExtra("slot", 0).takeIf { it > 0 }?.let { intent.removeExtra("slot"); slot = it; loadState() }
                 EV_CORE_EXIT -> shutdown()
                 EV_RUMBLE -> rumble(text.toIntOrNull() ?: 0)
                 EV_FATAL -> {

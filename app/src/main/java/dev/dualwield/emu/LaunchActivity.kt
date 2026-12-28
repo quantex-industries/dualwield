@@ -55,8 +55,8 @@ class LaunchActivity : Activity() {
     }
 
     companion object {
-        /** Call off the main thread: waits for a game that is still saving. */
-        fun start(a: Activity, file: File, sys: Sys) {
+        /** Call off the main thread: waits for a game that is still saving. [slot]: continue from this save, or 0. */
+        fun start(a: Activity, file: File, sys: Sys, slot: Int = 0) {
             if (sys == Sys.PS2 && !Bios.prepare(a))
                 error("PS2 games need a BIOS dumped from your own console. Add it in DualWield > Settings.")
             val app = External.app(a, sys)
@@ -74,7 +74,7 @@ class LaunchActivity : Activity() {
                 return
             }
             val i = Intent(a, GameActivity::class.java)
-                .putExtra("path", file.path).putExtra("system", sys.name)
+                .putExtra("path", file.path).putExtra("system", sys.name).putExtra("slot", slot)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             // The game always owns the main screen, even when launched from the bottom one.
             val opts = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()

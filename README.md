@@ -18,7 +18,9 @@ A standalone DS, GBA (also GB/GBC), N64, PS2 and Xbox emulator for the AYN Thor 
 
 Xbox needs no BIOS. It was tested on a Pixel with free test programs, not with real games yet. Xbox 360 and PS4 games are listed too, but open in a separate app that you install yourself: Xendroid+ or Bachata S4. Opening games there is untested.
 
-- The library uses both screens: games on top, the selected one on the lower screen.
+- The library uses both screens: games on top, the selected one on the lower screen. On top, the chosen game fills the screen, with shelves of saves and games below.
+- Cover flow: with one screen, turn the device sideways to flick through your games. Settings > Library and iiSU turns it on or off, also with two screens.
+- Save states show up in the library with a picture. Pick one to continue from there.
 - DS: top screen on the main display, touch screen on the lower one.
 - One-screen games: the lower screen shows portrait art, logo, details, save slots and a star rating. These come from files already on the device; nothing is downloaded. Artwork is read from iiSU's media folder and ES-DE's `downloaded_media`; texts and ratings from ES-DE's `gamelist.xml`, also when it sits in the ROM folder. iiSU keeps the texts it scrapes itself in private storage, which other apps cannot read. Your own covers go in `/sdcard/DualWield/covers/<system>/<file name>.png`.
 - Updates: Settings > Updates and reports > Check for an update gets new versions from the releases here and installs them. It also looks for one when the app opens, every six hours at most; that can be switched off.

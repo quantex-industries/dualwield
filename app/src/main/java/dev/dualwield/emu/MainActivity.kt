@@ -4,9 +4,9 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.app.Presentation
+import android.content.res.Configuration
+import android.graphics.Outline
 import android.graphics.Rect
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
@@ -19,15 +19,11 @@ import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowInsets
-import android.view.animation.OvershootInterpolator
-import android.widget.AdapterView
-import android.widget.BaseAdapter
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
-import android.widget.GridView
 import android.widget.HorizontalScrollView
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -49,13 +45,12 @@ class MainActivity : Activity() {
     private var resumed = false
     private var iisuPending = false
 
-    private lateinit var grid: GridView
-    private lateinit var title: TextView
-    private lateinit var count: TextView
+    private lateinit var library: LibraryView
+    private lateinit var holder: FrameLayout
     private lateinit var bar: GlassTabs
-    private lateinit var mini: View
-    private lateinit var miniCover: CoverView
-    private lateinit var miniTitle: TextView
+    private lateinit var shelfBar: HorizontalScrollView
+    private val covered = Rect()
+    private var saves = mapOf<File, List<Save>>()
     private lateinit var blank: View
     private lateinit var empty: TextView
     private lateinit var action: TextView
@@ -68,105 +63,108 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         else @Suppress("DEPRECATION") { window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION }
-        val side = dp(28)
-        grid = GridView(this).apply {
-            numColumns = GridView.AUTO_FIT
-            columnWidth = dp(136)
-            stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(18)
-            verticalSpacing = dp(20)
-            selector = ColorDrawable(0)
-            clipToPadding = false
-            clipChildren = false
-            isVerticalScrollBarEnabled = false
-            isVerticalFadingEdgeEnabled = true
-            setFadingEdgeLength(dp(22))
-            overScrollMode = View.OVER_SCROLL_NEVER
-            adapter = tiles
-            setOnItemClickListener { _, _, i, _ -> show(shown[i]); play(shown[i]) }
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) { shown.getOrNull(i)?.let(::show) }
-                override fun onNothingSelected(p: AdapterView<*>?) {}
-            }
-        }
-        empty = label("", 16f, 400, INK_MUTED, 6).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.25f) }
-        action = pill("") {}.apply { isSelected = true }
-        blank = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            addView(empty, LinearLayout.LayoutParams(dp(420), -2))
-            addView(action, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(20) })
-        }
-        title = label("", 34f, 800)
-        count = label("", 14f, 500, INK_MUTED)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(LinearLayout(context).apply {
-                gravity = Gravity.BOTTOM
-                setPadding(side, dp(18), side, dp(4))
-                addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(count)
-            })
-            addView(FrameLayout(context).apply {
-                clipChildren = true
-                addView(grid, FrameLayout.LayoutParams(-1, -1))
-                addView(blank, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(70) })
-            }, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        val backdrop = Backdrop(this).apply { setBackgroundColor(BG); addView(content) }
-
-        bar = GlassTabs(this, backdrop, tabs.map { it.name }) { select(it) }
-        miniCover = CoverView(this, 8)
-        miniTitle = label("", 14f, 600, lines = 2)
-        mini = LiquidGlass(this, backdrop).apply {
-            isFocusable = true
-            contentDescription = "Play"
-            addView(LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), 0, dp(16), 0)
-                addView(miniCover, LinearLayout.LayoutParams(dp(38), dp(38)))
-                addView(miniTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10); marginEnd = dp(8) })
-                addView(ImageView(context).apply { setImageDrawable(IconDrawable("play", INK)) }, LinearLayout.LayoutParams(dp(22), dp(22)))
-            }, FrameLayout.LayoutParams(-1, -1))
-            setOnClickListener { current?.let(::play) }
-        }
-        val gear = glassButton(backdrop, "gear", "Settings", 54, focus = true) { settings() }
-        val wide = resources.configuration.screenWidthDp >= 640
-        val dock = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            clipChildren = false; clipToPadding = false
-            setPadding(dp(16), dp(12), dp(16), dp(14))
-            if (wide) addView(mini, LinearLayout.LayoutParams(0, dp(54), 1f).apply { marginEnd = dp(10) })
-            addView(bar, LinearLayout.LayoutParams(-2, dp(54)).apply { marginEnd = dp(10) })
-            addView(gear)
-        }
-        val bottom = if (wide) dock else LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false; clipToPadding = false
-            addView(mini, LinearLayout.LayoutParams(-1, dp(54)).apply { setMargins(dp(16), dp(12), dp(16), 0) })
-            addView(HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; isFillViewport = true; addView(dock) })
-        }
-        grid.setPadding(side, dp(14), side, dp(if (wide) 92 else 150))
-        root = FrameLayout(this).apply {
-            clipChildren = false
-            addView(backdrop, FrameLayout.LayoutParams(-1, -1))
-            addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-            setOnApplyWindowInsetsListener { _, insets ->
-                val i = safeArea(insets)
-                content.setPadding(i.left, i.top, i.right, 0)
-                bottom.setPadding(if (wide) dp(16) + i.left else i.left, dp(if (wide) 12 else 0), if (wide) dp(16) + i.right else i.right, i.bottom + dp(if (wide) 14 else 0))
-                insets
-            }
-        }
-        setContentView(root)
+        compose()
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
-        select(tab)
-        grid.requestFocus()
         Update.finished(this)?.let { Toast.makeText(this, "DualWield is now version $it", Toast.LENGTH_LONG).show() }
         if (Update.isDue(this)) thread {
             // Quiet when there is no connection or nothing new.
             val r = runCatching { Update.find(this) }.getOrNull() ?: return@thread
             runOnUiThread { if (resumed && !isFinishing) offer(r, "Later") {} }
+        }
+    }
+
+    /** Builds the screen. Again after a rotation, because the bar at the bottom has another shape then. */
+    private fun compose() {
+        empty = label("", 16f, 400, INK_MUTED, 6).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.25f) }
+        action = pill("") {}.apply { isSelected = true }
+        blank = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), 0, dp(28), dp(70))
+            addView(empty, LinearLayout.LayoutParams(-2, -2))
+            addView(action, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(20) })
+        }
+        holder = FrameLayout(this)
+        val backdrop = Backdrop(this).apply { setBackgroundColor(BG); addView(holder); addView(blank) }
+        bar = GlassTabs(this, backdrop, tabs.map { it.name }) { select(it) }
+        shelfBar = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isFocusable = false
+            isFillViewport = true
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                clipChildren = false; clipToPadding = false
+                addView(bar, LinearLayout.LayoutParams(-2, dp(54)))
+            })
+            // Ends round, however far it is scrolled.
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, v.height / 2f)
+            }
+            // The glass bends what is behind it, and that changes as it moves.
+            setOnScrollChangeListener { _, _, _, _, _ -> bar.invalidate() }
+        }
+        val gear = glassButton(backdrop, "gear", "Settings", 54, focus = true) { settings() }
+        val dock = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false; clipToPadding = false
+            addView(shelfBar, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(16), dp(8), dp(10), dp(10)) })
+            addView(gear, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(16) })
+        }
+        root = FrameLayout(this).apply {
+            clipChildren = false
+            addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+            addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            setOnApplyWindowInsetsListener { _, insets ->
+                val i = safeArea(insets)
+                dock.setPadding(i.left, 0, i.right, i.bottom)
+                covered.set(i.left, i.top, i.right, dp(72) + i.bottom)
+                library.room(covered)
+                insets
+            }
+        }
+        setContentView(root)
+        fit(force = true)
+        bar.pick(tab)
+    }
+
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        // Settings lie over the old picture of the library.
+        panel?.close(now = true)
+        compose()
+        show()
+        root.requestApplyInsets()
+    }
+
+    private val sideways get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    /** Puts the right kind of library on the screen: covers to flick through, or shelves. */
+    private fun fit(force: Boolean = false) {
+        val flow = sideways && Picture.coverFlow(this, lower != null)
+        // Lying down there is little height, so the covers get all of it.
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.let {
+            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (flow) it.hide(WindowInsets.Type.systemBars()) else it.show(WindowInsets.Type.systemBars())
+        }
+        if (!force && flow == library is GameFlow) return
+        val view = if (flow) GameFlow(this, host) else TvLibrary(this, host)
+        library = view
+        holder.removeAllViews()
+        holder.addView(view, FrameLayout.LayoutParams(-1, -1))
+        view.room(covered)
+        if (!force) show()
+        if (panel == null) view.requestFocus()
+    }
+
+    private val host = object : LibraryHost {
+        override fun chosen(g: Store.Game) = show(g)
+        override fun play(g: Store.Game, slot: Int) = this@MainActivity.play(g, slot)
+        override fun shuffle() = this@MainActivity.shuffle()
+        override fun menu(g: Store.Game) {
+            glassMenu(g.title, listOf(MenuItem("Play", null, "play") { play(g) }) +
+                saves[g.file].orEmpty().map { s -> MenuItem("Continue", s.label, "save") { play(g, s.slot) } })
         }
     }
 
@@ -209,11 +207,8 @@ class MainActivity : Activity() {
             lower?.dismiss()
             lower = target?.let { t -> runCatching { LowerScreen(t).also { it.show() } }.getOrNull() }
         }
-        // With one screen, the player shrinks into the bar at the bottom.
-        mini.visibility = if (lower != null) View.GONE else View.VISIBLE
         lower?.show(current)
-        // The other layout of Settings fits now.
-        if (resumed) panel?.let { if (it.popup != (lower != null)) it.close(now = true) }
+        fit()
     }
 
     /** The chosen game with its details, and play. Touch only; the controller stays with the library. */
@@ -295,9 +290,7 @@ class MainActivity : Activity() {
 
     private fun shuffle() {
         val pick = shown.filter { it != current }.randomOrNull() ?: return
-        grid.smoothScrollToPosition(shown.indexOf(pick))
-        grid.setSelection(shown.indexOf(pick))
-        show(pick)
+        library.pick(pick)
     }
 
     // ------------------------------------------------------------ library
@@ -305,19 +298,17 @@ class MainActivity : Activity() {
     private fun select(i: Int) {
         tab = i
         bar.pick(i)
-        show()
-        grid.setSelection(0)
-        shown.firstOrNull()?.let(::show)
+        shelfBar.post { (bar.tab(i)).let { v -> shelfBar.smoothScrollTo(v.left + v.width / 2 - shelfBar.width / 2, 0) } }
+        show(fresh = true)
     }
 
-    /** A light tick when the D-pad or stick really moved the selection. The system moves focus after this returns. */
+    /** A light tick when the D-pad or stick moved to another part of the screen. The library ticks by itself. */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         panel?.let { if (it.key(e)) return true }
         if (e.action != KeyEvent.ACTION_DOWN || e.keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) return super.dispatchKeyEvent(e)
         val focus = currentFocus
-        val at = grid.selectedItemPosition
         val used = super.dispatchKeyEvent(e)
-        grid.post { if (currentFocus !== focus || grid.selectedItemPosition != at) Feedback.give(Feedback.Kind.MOVE) }
+        root.post { if (currentFocus !== focus) Feedback.give(Feedback.Kind.MOVE) }
         return used
     }
 
@@ -343,11 +334,13 @@ class MainActivity : Activity() {
             Store.prepareFolders()
             Media.forget()
             val found = runCatching { Store.scan(this) }.getOrDefault(emptyList())
+            val kept = runCatching { Saves.all(found) }.getOrDefault(emptyMap())
             runOnUiThread {
-                games = found; scanning = false; show()
-                val last = current?.let { c -> found.firstOrNull { it.file == c.file } } ?: shown.maxByOrNull { recent[it.file.path] ?: 0L }
-                current = null
-                if (last != null) { show(last); grid.setSelection(maxOf(0, shown.indexOf(last))) } else lower?.show(null)
+                val first = games.isEmpty()
+                games = found; saves = kept; scanning = false; show(fresh = first)
+                if (shown.isEmpty()) lower?.show(null)
+                // While there was nothing to show, the focus had to go to the button for Settings.
+                if (first && panel == null) (library as View).requestFocus()
             }
         }
     }
@@ -356,22 +349,28 @@ class MainActivity : Activity() {
     private fun show(g: Store.Game) {
         if (g == current) return
         current = g
-        miniTitle.text = g.title
-        miniCover.show(g)
         lower?.change(g)
     }
 
-    private fun show() {
+    private fun show(fresh: Boolean = false) {
         val t = tabs[tab]
-        shown = if (t.recent) games.filter { it.file.path in recent }.sortedByDescending { recent[it.file.path] }
-            else games.filter { t.system == null || it.system == t.system }
-        title.text = t.title
-        count.text = if (shown.isEmpty()) "" else if (shown.size == 1) "1 game" else "${shown.size} games"
-        tiles.notifyDataSetChanged()
+        val played = games.filter { it.file.path in recent }.sortedByDescending { recent[it.file.path] }
+        shown = if (t.recent) played else games.filter { t.system == null || it.system == t.system }
+        val moments = shown.flatMap { saves[it.file].orEmpty() }.sortedByDescending { it.time }.take(20)
+        val shelves = ArrayList<Shelf>()
+        if (moments.isNotEmpty()) shelves += Shelf("Continue", emptyList(), moments)
+        if (t.system != null || t.recent) shelves += Shelf(if (shown.size == 1) "${t.title} · 1 game" else "${t.title} · ${shown.size} games", shown, grid = true)
+        else {
+            if (played.isNotEmpty()) shelves += Shelf("Recently played", played)
+            for (s in tabs) if (s.system != null) shown.filter { it.system == s.system }.takeIf { it.isNotEmpty() }?.let { shelves += Shelf(s.title, it) }
+        }
+        val start = if (fresh) shown.maxByOrNull { recent[it.file.path] ?: 0L } else current?.let { c -> shown.firstOrNull { it.file == c.file } }
+        library.show(shelves, shown, saves, fresh)
+        start?.let(library::pick)
         val access = Store.hasAccess(this)
         val none = !access || shown.isEmpty()
         blank.visibility = if (none) View.VISIBLE else View.GONE
-        grid.visibility = if (none) View.INVISIBLE else View.VISIBLE
+        holder.visibility = if (none) View.INVISIBLE else View.VISIBLE
         action.visibility = if (none && !scanning && !(access && t.recent)) View.VISIBLE else View.GONE
         if (!access) {
             empty.text = "DualWield needs access to your files to find games and keep saves in the DualWield folder."
@@ -388,41 +387,10 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Artwork with its title below. The chosen one lifts forward. */
-    private inner class Tile : LinearLayout(this@MainActivity) {
-        val cover = CoverView(context, 14)
-        val name = context.label("", 13f, 600).apply { setPadding(dp(2), dp(9), 0, 0) }
-        val system = context.label("", 12f, 400, INK_MUTED).apply { setPadding(dp(2), dp(3), 0, 0) }
-        private val ring = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setStroke(dp(3), INK) }
-
-        init { orientation = VERTICAL; addView(cover, LayoutParams(-1, -2)); addView(name); addView(system) }
-
-        override fun setSelected(on: Boolean) {
-            if (on == isSelected) return
-            super.setSelected(on)
-            cover.foreground = if (on) ring else null
-            translationZ = if (on) 1f else 0f
-            val k = if (on) 1.07f else 1f
-            animate().scaleX(k).scaleY(k).setDuration(200).setInterpolator(OvershootInterpolator(if (on) 2f else 0f)).start()
-        }
-    }
-
-    private val tiles = object : BaseAdapter() {
-        override fun getCount() = shown.size
-        override fun getItem(i: Int) = shown[i]
-        override fun getItemId(i: Int) = i.toLong()
-        override fun getView(i: Int, old: View?, parent: ViewGroup): View = (old as? Tile ?: Tile()).apply {
-            val g = shown[i]
-            cover.show(g)
-            name.text = g.title
-            system.text = g.system.label
-        }
-    }
-
-    private fun play(g: Store.Game) {
+    private fun play(g: Store.Game, slot: Int = 0) {
         Feedback.give(Feedback.Kind.LAUNCH)
         panel?.close(now = true)
-        thread { runCatching { LaunchActivity.start(this, g.file, g.system) }.onFailure { e -> runOnUiThread {
+        thread { runCatching { LaunchActivity.start(this, g.file, g.system, slot) }.onFailure { e -> runOnUiThread {
             if (e is External.Missing) glassMenu(e.app.name, listOf(
                 MenuItem("Open its page", null, "link") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.app.page))) },
                 MenuItem("Cancel", null, null) {}), e.message)
@@ -441,10 +409,10 @@ class MainActivity : Activity() {
         val focus = currentFocus
         val two = lower != null
         val below = (0 until root.childCount).map(root::getChildAt)
-        val view = SettingsView(this, categories(), two, controller || two || !window.decorView.isInTouchMode,
+        val view = SettingsView(this, categories(), controller || two || !window.decorView.isInTouchMode,
             // What is below need not be drawn, focused or read out.
             covered = { for (v in below) v.visibility = View.INVISIBLE },
-            closing = { for (v in below) v.visibility = View.VISIBLE; (focus ?: grid).requestFocus() },
+            closing = { for (v in below) v.visibility = View.VISIBLE; (focus?.takeIf { it.isAttachedToWindow } ?: library as View).requestFocus() },
             closed = { root.removeView(panel); panel = null })
         panel = view
         root.addView(view, FrameLayout.LayoutParams(-1, -1))
@@ -494,7 +462,9 @@ class MainActivity : Activity() {
             SettingsItem.toggle("haptics", "Interface haptics", "haptics", null, { Feedback.haptics(this) }, { Feedback.setHaptics(this, it); Feedback.give(Feedback.Kind.TAP) },
                 { Feedback.hapticsState(this).takeIf { it != "On" && it != "Off" } }),
         )),
-        SettingsCategory("library", "Library and iiSU", "shelf", 0xFF27BFE6.toInt(), "Where your games come from", listOf(
+        SettingsCategory("library", "Library and iiSU", "shelf", 0xFF27BFE6.toInt(), "Cover flow and game folders", listOf(
+            SettingsItem.toggle("flow", "Cover flow", "shelf", "Shows your games as covers to flick through while the screen is sideways.",
+                { Picture.coverFlow(this, lower != null) }, { Picture.setCoverFlow(this, it); fit() }),
             SettingsItem("folder", "Add a game folder", "folder", "ROMs folders on this device and the SD card are found by themselves.") { pickFolder() },
             SettingsItem("iisu", "Add DualWield to iiSU", "link", "Then iiSU can start your games here.") { addToIisu() },
         )),

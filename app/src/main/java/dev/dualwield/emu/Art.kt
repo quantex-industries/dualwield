@@ -63,10 +63,45 @@ object Art {
         val app = c.applicationContext
         val key = key(g, portrait)
         pool.execute {
-            val cover = cache.get(key) ?: runCatching { found(app, g, portrait) }.getOrNull() ?: draw(app, g, if (portrait) TALL else SIZE)
+            val cover = cache.get(key) ?: runCatching { found(app, g, portrait) }.getOrNull() ?: draw(app, g, if (portrait) TALL else SIZE, true)
             cache.put(key, cover)
             ui.post { done(cover) }
         }
+    }
+
+    /** A picture for the whole screen, and a version of it without any detail. */
+    class Wide(val sharp: Bitmap, val soft: Bitmap)
+    private val wides = LruCache<String, Wide>(8)
+
+    /** The game's wide picture, else its cover, else the drawn design without the title. */
+    fun wide(c: Context, g: Store.Game, done: (Wide) -> Unit) {
+        val key = g.file.path
+        wides.get(key)?.let { done(it); return }
+        val app = c.applicationContext
+        pool.execute {
+            val w = wides.get(key) ?: run {
+                val b = runCatching { Media.details(app, g).hero ?: found(app, g, false) }.getOrNull() ?: draw(app, g, SIZE, false)
+                Wide(b, soften(b)).also { wides.put(key, it) }
+            }
+            ui.post { done(w) }
+        }
+    }
+
+    /** The picture kept with a save, or null if it cannot be read. */
+    fun shot(s: Save, done: (Bitmap?) -> Unit) {
+        val key = "${s.file.path}|${s.time}"
+        cache.get(key)?.let { done(it); return }
+        pool.execute {
+            val b = cache.get(key) ?: runCatching { BitmapFactory.decodeFile(s.picture!!.path) }.getOrNull()?.also { cache.put(key, it) }
+            ui.post { done(b) }
+        }
+    }
+
+    private fun soften(b: Bitmap): Bitmap {
+        var soft = b
+        while (soft.width > 24 && soft.height > 24) soft = Bitmap.createScaledBitmap(soft, soft.width / 2, soft.height / 2, true)
+        while (soft.width < 200) soft = Bitmap.createScaledBitmap(soft, soft.width * 2, soft.height * 2, true)
+        return soft
     }
 
     private fun found(c: Context, g: Store.Game, portrait: Boolean): Bitmap? {
@@ -89,10 +124,7 @@ object Art {
         val shape = raw.width / raw.height.toFloat()
         if (!portrait || shape in 0.5f..0.8f) { fill(raw); return out }
         // Square or wide art keeps its shape, floating over a soft version of itself.
-        var soft = raw
-        while (soft.width > 24 && soft.height > 24) soft = Bitmap.createScaledBitmap(soft, soft.width / 2, soft.height / 2, true)
-        while (soft.width < 200) soft = Bitmap.createScaledBitmap(soft, soft.width * 2, soft.height * 2, true)
-        fill(soft)
+        fill(soften(raw))
         c2.drawColor(0x66000000)
         val w = SIZE * 0.88f; val t = w / shape
         val box = RectF((SIZE - w) / 2, (h - t) / 2, (SIZE + w) / 2, (h + t) / 2)
@@ -141,7 +173,7 @@ object Art {
         }
     }.getOrNull()
 
-    private fun draw(ctx: Context, g: Store.Game, tall: Int): Bitmap {
+    private fun draw(ctx: Context, g: Store.Game, tall: Int, words: Boolean): Bitmap {
         val s = SIZE.toFloat(); val b = tall.toFloat()
         val out = Bitmap.createBitmap(SIZE, tall, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
@@ -207,6 +239,7 @@ object Art {
                 c.drawPath(Path().apply { moveTo(0f, y); cubicTo(s * 0.3f, y - a * 2, s * 0.6f, y + a * 2, s.toFloat(), y - a); lineTo(s.toFloat(), y + 190); lineTo(0f, y + 190); close() }, p)
             }
         }
+        if (!words) return out
         p.shader = LinearGradient(0f, b - s * 0.6f, 0f, b, 0x00000000, 0x8C000000.toInt(), Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, s, b, p)
         p.shader = null
@@ -241,6 +274,14 @@ class CoverView(c: Context, private val corner: Int, private val portrait: Boole
         if (g == null) { setImageDrawable(null); return }
         if (Art.cached(g, portrait) == null) setImageDrawable(null)
         Art.load(context, g, portrait) { if (path == g.file.path) setImageBitmap(it) }
+    }
+
+    /** The moment of a save, or the cover if its picture cannot be read. */
+    fun show(s: Save) {
+        val me = s.file.path + s.time
+        path = me
+        setImageDrawable(null)
+        Art.shot(s) { b -> if (path == me) { if (b != null) setImageBitmap(b) else show(s.game) } }
     }
 
     override fun onMeasure(w: Int, h: Int) {

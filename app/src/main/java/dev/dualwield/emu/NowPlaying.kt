@@ -96,7 +96,7 @@ class NowPlaying(c: Context, private val rom: Store.Game, private val hasStates:
     fun refresh(fast: Boolean) {
         this.fast = fast
         showFast()
-        val used = (1..SLOTS).count { actions.stateFile(it).isFile }
+        val used = (1..Saves.SLOTS).count { actions.stateFile(it).isFile }
         saves.label.text = if (used > 0) "Saves · $used" else "Saves"
         fillSlots()
     }
@@ -131,7 +131,7 @@ class NowPlaying(c: Context, private val rom: Store.Game, private val hasStates:
         val list = slots ?: return
         val c = context
         list.removeAllViews()
-        for (n in 1..SLOTS) {
+        for (n in 1..Saves.SLOTS) {
             val f = actions.stateFile(n)
             val used = f.isFile
             list.addView(LinearLayout(c).apply {
@@ -156,7 +156,7 @@ class NowPlaying(c: Context, private val rom: Store.Game, private val hasStates:
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, context.dp(10).toFloat())
         }
-        val p = picture(state)
+        val p = Saves.picture(state)
         // A picture from an older save in this slot would be misleading.
         val shot = if (state.isFile && abs(p.lastModified() - state.lastModified()) < 20_000) runCatching { BitmapFactory.decodeFile(p.path) }.getOrNull() else null
         if (shot != null) { setImageBitmap(shot); contentDescription = "Picture of slot $n" }
@@ -169,9 +169,6 @@ class NowPlaying(c: Context, private val rom: Store.Game, private val hasStates:
     }
 
     companion object {
-        private const val SLOTS = 5
-        private fun picture(state: File) = File(state.path + ".jpg")
-
         /** Keeps a small picture of the game next to a state. Reads what is on screen, so it works for every core. */
         fun snapshot(from: SurfaceView, state: File, done: () -> Unit) {
             if (from.width <= 0 || from.height <= 0 || !from.holder.surface.isValid) return
@@ -180,7 +177,7 @@ class NowPlaying(c: Context, private val rom: Store.Game, private val hasStates:
             runCatching {
                 PixelCopy.request(from, b, { result ->
                     if (result == PixelCopy.SUCCESS) thread {
-                        val ok = runCatching { picture(state).outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) } }.isSuccess
+                        val ok = runCatching { Saves.picture(state).outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) } }.isSuccess
                         if (ok) ui.post(done)
                     }
                 }, ui)
