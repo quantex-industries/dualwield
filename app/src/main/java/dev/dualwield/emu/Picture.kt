@@ -6,6 +6,9 @@ import android.view.Display
 import java.io.File
 import java.io.RandomAccessFile
 
+/** How one screen shows both screens of a DS game. The order matches enum DsLayout in host.cpp. */
+enum class DsLayout(val label: String) { SIDE("Side by side"), STACKED("Stacked"), LARGE("Large and small"), BLEND("Blended"), ONE("One screen") }
+
 /**
  * The two picture settings shared by every system.
  *
@@ -17,6 +20,13 @@ import java.io.RandomAccessFile
  * resolution only, so there it just scales the pixels to exact screen size.
  */
 object Picture {
+    val CORNERS = listOf("Bottom right", "Bottom left", "Top right", "Top left")
+    val SIZES = listOf("Small", "Medium", "Large")
+    fun ds(c: Context) = DsLayout.entries[Store.prefs(c).getInt("ds_layout", 0).coerceIn(0, DsLayout.entries.size - 1)]
+    fun dsCorner(c: Context) = Store.prefs(c).getInt("ds_corner", 0).coerceIn(0, 3)
+    fun dsSize(c: Context) = Store.prefs(c).getInt("ds_size", 1).coerceIn(0, 2)
+    fun set(c: Context, key: String, v: Int) { Store.prefs(c).edit().putInt(key, v).commit() }
+
     /** The library as covers to flick through while the screen is sideways. With two screens, only if the user wants it. */
     fun coverFlow(c: Context, two: Boolean) = Store.prefs(c).getBoolean("cover_flow", !two)
     fun setCoverFlow(c: Context, on: Boolean) = Store.prefs(c).edit().putBoolean("cover_flow", on).commit()

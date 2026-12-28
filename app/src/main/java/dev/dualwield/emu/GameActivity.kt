@@ -1,5 +1,8 @@
 package dev.dualwield.emu
 
+import android.view.ViewGroup
+import android.net.Uri
+import android.app.ActivityOptions
 import android.app.Activity
 import android.app.Presentation
 import android.content.BroadcastReceiver
@@ -46,6 +49,7 @@ class GameActivity : Activity() {
     private var resumed = false
     private var closing = false
     private var controlsOpen = false
+    private var guide: PauseGuide? = null
     @Volatile private var wideCode: String? = null
     private lateinit var input: InputMapper
     private var loading: Loading? = null
@@ -175,6 +179,7 @@ class GameActivity : Activity() {
         val target = if (!resumed || closing) null
             else displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull { it.displayId != mine }
         if (target?.displayId == bottom?.display?.displayId) return
+        closeGuide(now = true)
         bottom?.dismiss()
         bottom = null
         if (target != null) bottom = runCatching { BottomScreen(target).also { it.show() } }.getOrNull()
@@ -189,6 +194,8 @@ class GameActivity : Activity() {
     private inner class BottomScreen(display: Display) : Presentation(this, display) {
         private lateinit var surface: SurfaceView
         private lateinit var panel: NowPlaying
+        private lateinit var root: FrameLayout
+        fun cover(v: View) = root.addView(v, FrameLayout.LayoutParams(-1, -1))
         val picture get() = if (::surface.isInitialized) surface else null
 
         override fun onCreate(state: Bundle?) {
@@ -210,7 +217,8 @@ class GameActivity : Activity() {
                 override fun fast() = toggleFast()
                 override fun swap() = toggleSwap()
             })
-            setContentView(FrameLayout(context).apply { setBackgroundColor(Color.BLACK); addView(surface); addView(panel) })
+            root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK); addView(surface); addView(panel) }
+            setContentView(root)
             setCancelable(false)
             refresh()
             tick()
@@ -238,6 +246,7 @@ class GameActivity : Activity() {
         val p = Store.prefs(this)
         val wide = Picture.wide(this)
         engine.setDisplay(p.getInt("filter", 0), p.getBoolean("integer", false), swap, wide, Picture.match(this))
+        if (sys == Sys.NDS) Native.setDsLayout(Picture.ds(this).ordinal, Picture.dsCorner(this), Picture.dsSize(this))
     }
 
     private fun toggleWide() {
@@ -268,51 +277,89 @@ class GameActivity : Activity() {
     private fun stateFile(n: Int = slot) = Saves.file(Store.Game(rom, sys), n)
     private fun saveState() {
         if (!engine.libretro) return
-        if (!swap) NowPlaying.snapshot(view, stateFile()) { bottom?.refresh() }
+        if (!swap) NowPlaying.snapshot(view, stateFile()) { bottom?.refresh(); guide?.rebuild() }
         Native.saveState(stateFile().path)
     }
     private fun loadState() { if (engine.libretro) Native.loadState(stateFile().path) }
 
-    private fun showMenu(selected: Int = 0) {
-        if (menuOpen || controlsOpen || closing) return
-        val items = mutableListOf(
-            MenuItem("Resume", null, "play") {},
-        )
-        // Switch games save by themselves.
-        if (engine.libretro) items += listOf(
-            MenuItem("Save state", "Slot $slot", "save", ::saveState),
-            MenuItem("Load state", "Slot $slot", "load", ::loadState),
-            MenuItem("Change slot", "$slot of 5", "slot") { nextSlot(); reopen(3) },
-        )
-        items += MenuItem("Fast forward", if (fast) "On" else "Off", "fast", ::toggleFast)
-        val open = selected
-        if (bottom != null) items += MenuItem("Swap screens", null, "swap", ::toggleSwap)
-        if (engine.libretro) pictureItems(items) else {
-            val at = items.size
-            items += wideItem { toggleWide(); reopen(at) }
-        }
-        items += MenuItem("Controls", null, "remap", ::showControls)
-        items += MenuItem("${sys.label} settings", null, "gear") { showOptions() }
-        items += MenuItem("Restart game", null, "restart") { engine.reset() }
-        items += MenuItem("Quit game", null, "quit") { shutdown() }
-        dialog(Store.cleanTitle(rom.nameWithoutExtension), items, open)
+    /** The pause screen: beside the game with one screen, and on the lower screen if there is one. */
+    private fun showMenu() {
+        if (menuOpen || controlsOpen || closing || guide != null) return
+        val below = bottom
+        val g = PauseGuide(below?.context ?: this, Store.Game(rom, sys), below != null, guideTabs(), recentTab) { closeGuide() }
+        guide = g
+        updatePause()
+        if (below != null) below.cover(g) else (view.parent as FrameLayout).addView(g, FrameLayout.LayoutParams(-1, -1))
+        // A paused DS game is drawn again with every change. The others show the picture from the moment of the pause.
+        Frost.take(view) { f, still -> if (guide === g) g.behind(f, if (below == null && sys != Sys.NDS) still else null) }
+    }
+    private var recentTab = 0
+
+    private fun closeGuide(now: Boolean = false) {
+        val g = guide ?: return
+        guide = null
+        recentTab = g.tab
+        g.leave(now) { (g.parent as? ViewGroup)?.removeView(g) }
+        // After the event that closed it, so the game does not see half of a press.
+        ui.post { updatePause(); hideBars() }
     }
 
-    private fun pictureItems(items: MutableList<MenuItem>) {
-        val filters = arrayOf("Sharp", "Smooth", "Pixel exact")
-        val filter = Store.prefs(this).getInt("filter", 0)
-        val integer = Store.prefs(this).getBoolean("integer", false)
-        val at = items.size
-        items += MenuItem("Picture", filters[filter], "picture") {
-            Store.prefs(this).edit().putInt("filter", (filter + 1) % 3).commit(); applyDisplay(); reopen(at)
+    private fun guideTabs(): List<GuideTab> {
+        val tabs = mutableListOf(GuideTab("Game", "home") {
+            row(MenuItem("Resume", null, "play") { closeGuide() })
+            row(MenuItem("Fast forward", if (fast) "On" else "Off", "fast") { toggleFast(); rebuild() })
+            if (bottom != null) row(MenuItem("Swap screens", null, "swap") { toggleSwap(); closeGuide() })
+            row(MenuItem("Restart game", null, "restart") { engine.reset(); closeGuide() })
+            row(MenuItem("Quit to library", null, "quit") { closeGuide(); shutdown() })
+        })
+        // Switch games save by themselves.
+        if (engine.libretro) tabs += GuideTab("Saves", "save") {
+            val g = Store.Game(rom, sys)
+            for (n in 1..Saves.SLOTS) {
+                val s = stateFile(n).takeIf { it.isFile }?.let { Save(g, n, it) }
+                slot(n, s, { slot = n; loadState(); closeGuide() }) { slot = n; saveState() }
+            }
         }
-        val wide = Picture.wide(this)
-        items += wideItem { toggleWide(); reopen(at + 1) }
-        items += MenuItem("Match screen resolution", if (Picture.match(this)) "On" else "Off", "scale") { toggleMatch(); reopen(at + 2) }
+        tabs += GuideTab("Screen", "picture") {
+            if (sys == Sys.NDS && bottom == null) dsRows(this)
+            pictureRows(this)
+        }
+        tabs += GuideTab("Friends", "friends") { friendRows(this@GameActivity, "I'm playing ${Store.cleanTitle(rom.nameWithoutExtension)} (${sys.label}). Join me!") }
+        tabs += GuideTab("Settings", "gear") {
+            row(MenuItem("Controls", null, "remap") { showControls() })
+            row(MenuItem("${sys.label} settings", null, "gear") { showOptions() })
+        }
+        return tabs
+    }
+
+    private fun dsRows(b: GuideBuilder) {
+        val now = Picture.ds(this)
+        fun set(key: String, v: Int) { Picture.set(this, key, v); applyDisplay(); b.rebuild() }
+        b.heading("Screen layout")
+        b.layouts(now) { set("ds_layout", it.ordinal) }
+        if (now == DsLayout.BLEND) {
+            val corner = Picture.dsCorner(this); val size = Picture.dsSize(this)
+            b.row(MenuItem("Small screen", Picture.CORNERS[corner], "slot") { set("ds_corner", (corner + 1) % 4) })
+            b.row(MenuItem("Its size", Picture.SIZES[size], "scale") { set("ds_size", (size + 1) % 3) })
+        }
+        b.row(MenuItem(if (now == DsLayout.SIDE || now == DsLayout.STACKED) "Swap screens" else "Big screen", if (swap) "Bottom first" else "Top first", "swap") { toggleSwap(); b.rebuild() })
+        b.heading("Picture")
+    }
+
+    private fun pictureRows(b: GuideBuilder) {
+        val at = Store.prefs(this)
+        if (engine.libretro) {
+            val filter = at.getInt("filter", 0)
+            b.row(MenuItem("Picture", listOf("Sharp", "Smooth", "Pixel exact")[filter], "picture") { at.edit().putInt("filter", (filter + 1) % 3).commit(); applyDisplay(); b.rebuild() })
+        }
+        b.row(wideItem { toggleWide(); b.rebuild() })
+        if (!engine.libretro) return
+        b.row(MenuItem("Match screen resolution", if (Picture.match(this)) "On" else "Off", "scale") { toggleMatch(); b.rebuild() })
         // Whole-number scaling needs borders, so it is only offered without widescreen.
-        if (!wide && (sys == Sys.NDS || sys == Sys.GBA)) items += MenuItem("Whole-number scaling", if (integer) "On" else "Off", "scale") {
-            Store.prefs(this).edit().putBoolean("integer", !integer).commit(); applyDisplay(); reopen(at + 3)
-        }
+        val whole = at.getBoolean("integer", false)
+        if (!Picture.wide(this) && (sys == Sys.NDS || sys == Sys.GBA)) b.row(MenuItem("Whole-number scaling", if (whole) "On" else "Off", "scale") {
+            at.edit().putBoolean("integer", !whole).commit(); applyDisplay(); b.rebuild()
+        })
     }
 
     /** Says whether the game really shows more or is only stretched. PS2 patches are found inside the core. */
@@ -326,8 +373,6 @@ class GameActivity : Activity() {
         return MenuItem("Widescreen", kind, "wide", action)
     }
 
-    private fun reopen(at: Int) { ui.post { showMenu(at) } }
-
     private fun showControls() {
         controlsOpen = true
         updatePause()
@@ -335,6 +380,7 @@ class GameActivity : Activity() {
             input = InputMapper(engine, Controls.load(this), Controls.stickAsDpad(this, sys, rom.name), ::shortcut)
             controlsOpen = false
             updatePause()
+            guide?.rebuild()
             hideBars()
         }
     }
@@ -382,11 +428,11 @@ class GameActivity : Activity() {
     private fun dialog(title: String, items: List<MenuItem>, selected: Int = 0, note: String? = null) {
         menuOpen = true
         updatePause()
-        glassMenu(title, items, note, selected) { menuOpen = false; ui.post { updatePause(); hideBars() } }
+        glassMenu(title, items, note, selected) { menuOpen = false; ui.post { updatePause(); hideBars(); guide?.rebuild() } }
     }
 
     private fun updatePause() {
-        val pause = !resumed || menuOpen || controlsOpen
+        val pause = !resumed || menuOpen || controlsOpen || guide != null
         if (pause) releaseInput()
         engine.setPaused(pause)
     }
@@ -405,15 +451,20 @@ class GameActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        guide?.let { return it.key(e) || super.dispatchKeyEvent(e) }
         if (e.keyCode == KeyEvent.KEYCODE_BACK) {
             if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) showMenu()
             return true
         }
-        return (::input.isInitialized && input.key(e)) || super.dispatchKeyEvent(e)
+        if (::input.isInitialized && input.key(e)) return true
+        // Android goes to its home screen if nobody takes the Xbox button.
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) { if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) showMenu(); return true }
+        return super.dispatchKeyEvent(e)
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
-        if (!::input.isInitialized || !e.isFromSource(InputDevice.SOURCE_JOYSTICK))
+        // Unused stick movement becomes direction keys, which the pause screen understands.
+        if (guide != null || !::input.isInitialized || !e.isFromSource(InputDevice.SOURCE_JOYSTICK))
             return super.dispatchGenericMotionEvent(e)
         input.motion(e)
         return true
@@ -435,7 +486,7 @@ class GameActivity : Activity() {
         ui.post {
             if ((type == EV_RUNNING && !preparingAgain) || type == EV_FATAL) loading?.let { (it.parent as? FrameLayout)?.removeView(it); loading = null }
             when (type) {
-                EV_MESSAGE -> { toast(text); bottom?.refresh() }
+                EV_MESSAGE -> { toast(text); bottom?.refresh(); guide?.rebuild() }
                 // The library asked for a saved moment. Cores can take one only when the game really runs.
                 EV_RUNNING -> intent.getIntExtra("slot", 0).takeIf { it > 0 }?.let { intent.removeExtra("slot"); slot = it; loadState() }
                 EV_CORE_EXIT -> shutdown()

@@ -18,6 +18,9 @@
 
     <!-- Other emulators that DualWield can start a game in. -->
     <queries>
+        <!-- Friends and voice chat. -->
+        <package android:name="com.discord" />
+        <package android:name="com.iisulauncher" />
         <package android:name="xendroid.compose.fork" />
         <package android:name="xendroid.compose" />
         <package android:name="dev.eglantine.eglantine_emulator" />

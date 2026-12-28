@@ -19,6 +19,7 @@ import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -31,8 +32,8 @@ import java.io.File
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
-    private class Tab(val name: String, val title: String, val system: Sys?, val recent: Boolean = false)
-    private val tabs = listOf(Tab("Recent", "Recently Played", null, true), Tab("All", "Library", null), Tab("DS", "Nintendo DS", Sys.NDS),
+    private class Tab(val name: String, val title: String, val system: Sys?)
+    private val tabs = listOf(Tab("All", "Library", null), Tab("DS", "Nintendo DS", Sys.NDS),
         Tab("GBA", "Game Boy Advance", Sys.GBA), Tab("N64", "Nintendo 64", Sys.N64), Tab("PS2", "PlayStation 2", Sys.PS2),
         Tab("Switch", "Switch", Sys.SWITCH), Tab("Switch 2", "Switch 2", Sys.SWITCH2), Tab("Xbox", "Xbox", Sys.XBOX),
         Tab("360", "Xbox 360", Sys.X360), Tab("PS4", "PlayStation 4", Sys.PS4))
@@ -40,7 +41,7 @@ class MainActivity : Activity() {
     private var shown = listOf<Store.Game>()
     private var recent = mapOf<String, Long>()
     private var current: Store.Game? = null
-    private var tab = 1
+    private var tab = 0
     private var scanning = false
     private var resumed = false
     private var iisuPending = false
@@ -133,6 +134,7 @@ class MainActivity : Activity() {
         super.onConfigurationChanged(c)
         // Settings lie over the old picture of the library.
         panel?.close(now = true)
+        closeGuide(now = true)
         compose()
         show()
         root.requestApplyInsets()
@@ -304,6 +306,9 @@ class MainActivity : Activity() {
 
     /** A light tick when the D-pad or stick moved to another part of the screen. The library ticks by itself. */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        guide?.let { return it.key(e) || super.dispatchKeyEvent(e) }
+        // Android goes to its home screen if nobody takes the Xbox button.
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) { if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) openGuide(); return true }
         panel?.let { if (it.key(e)) return true }
         if (e.action != KeyEvent.ACTION_DOWN || e.keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) return super.dispatchKeyEvent(e)
         val focus = currentFocus
@@ -355,13 +360,14 @@ class MainActivity : Activity() {
     private fun show(fresh: Boolean = false) {
         val t = tabs[tab]
         val played = games.filter { it.file.path in recent }.sortedByDescending { recent[it.file.path] }
-        shown = if (t.recent) played else games.filter { t.system == null || it.system == t.system }
+        // Everything together starts with what was played last.
+        shown = if (t.system == null) played + games.filter { it.file.path !in recent } else games.filter { it.system == t.system }
         val moments = shown.flatMap { saves[it.file].orEmpty() }.sortedByDescending { it.time }.take(20)
         val shelves = ArrayList<Shelf>()
-        if (moments.isNotEmpty()) shelves += Shelf("Continue", emptyList(), moments)
-        if (t.system != null || t.recent) shelves += Shelf(if (shown.size == 1) "${t.title} · 1 game" else "${t.title} · ${shown.size} games", shown, grid = true)
+        if (t.system == null && played.isNotEmpty()) shelves += Shelf("Recently played", played)
+        if (moments.isNotEmpty()) shelves += Shelf("Save states", emptyList(), moments)
+        if (t.system != null) shelves += Shelf(if (shown.size == 1) "${t.title} · 1 game" else "${t.title} · ${shown.size} games", shown, grid = true)
         else {
-            if (played.isNotEmpty()) shelves += Shelf("Recently played", played)
             for (s in tabs) if (s.system != null) shown.filter { it.system == s.system }.takeIf { it.isNotEmpty() }?.let { shelves += Shelf(s.title, it) }
         }
         val start = if (fresh) shown.maxByOrNull { recent[it.file.path] ?: 0L } else current?.let { c -> shown.firstOrNull { it.file == c.file } }
@@ -371,7 +377,7 @@ class MainActivity : Activity() {
         val none = !access || shown.isEmpty()
         blank.visibility = if (none) View.VISIBLE else View.GONE
         holder.visibility = if (none) View.INVISIBLE else View.VISIBLE
-        action.visibility = if (none && !scanning && !(access && t.recent)) View.VISIBLE else View.GONE
+        action.visibility = if (none && !scanning) View.VISIBLE else View.GONE
         if (!access) {
             empty.text = "DualWield needs access to your files to find games and keep saves in the DualWield folder."
             action.text = "Allow file access"
@@ -379,7 +385,6 @@ class MainActivity : Activity() {
         } else {
             empty.text = when {
                 scanning -> "Looking for games…"
-                t.recent -> "Games you play will show up here."
                 else -> "No ${t.system?.label ?: ""} games found. DualWield looks in ROMs folders on internal storage and the SD card.".replace("  ", " ")
             }
             action.text = "Add a game folder"
@@ -399,6 +404,35 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------ settings
+
+    private var guide: PauseGuide? = null
+
+    /** The same guide as in a game, for the Xbox button. */
+    private fun openGuide() {
+        if (guide != null) return
+        panel?.close(now = true)
+        val g = current
+        val tabs = listOf(GuideTab("Game", "home") {
+            if (g != null) row(MenuItem("Play", null, "play") { closeGuide(); play(g) })
+            for (s in saves[g?.file].orEmpty()) row(MenuItem("Continue", s.label, "save") { closeGuide(); play(s.game, s.slot) })
+            if (shown.size > 1) row(MenuItem("Surprise me", null, "shuffle") { closeGuide(); shuffle() })
+            row(MenuItem("Close", null, "back") { closeGuide() })
+        }, GuideTab("Friends", "friends") { friendRows(this@MainActivity, g?.let { "Want to play ${it.title} (${it.system.label})?" }) },
+        GuideTab("Settings", "gear") {
+            row(MenuItem("All settings", null, "gear") { closeGuide(); settings(controller = true) })
+            row(MenuItem("Controls", null, "remap") { closeGuide(); controlsMenu() })
+        })
+        val v = PauseGuide(this, g, false, tabs, 0) { closeGuide() }
+        guide = v
+        root.addView(v, FrameLayout.LayoutParams(-1, -1))
+        Frost.take(this) { f -> if (guide === v) v.behind(f, null) }
+    }
+
+    private fun closeGuide(now: Boolean = false) {
+        val v = guide ?: return
+        guide = null
+        v.leave(now) { (v.parent as? ViewGroup)?.removeView(v) }
+    }
 
     private var panel: SettingsView? = null
     private lateinit var root: FrameLayout

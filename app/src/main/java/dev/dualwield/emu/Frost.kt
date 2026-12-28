@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
+import android.view.SurfaceView
 import kotlin.concurrent.thread
 import kotlin.math.max
 import kotlin.math.min
@@ -48,6 +49,18 @@ internal class Frost(private val sharp: Bitmap, private val soft: Bitmap) {
                 thread { make(copy).let { main.post { done(it) } } }
             }
             try { PixelCopy.request(a.window, copy, { finish(it == PixelCopy.SUCCESS) }, main) } catch (e: IllegalArgumentException) { finish(false) }
+        }
+
+        /** The same for the picture of a game, which is not part of its window. Also gives the picture itself. */
+        fun take(v: SurfaceView, done: (Frost, Bitmap) -> Unit) {
+            val main = Handler(Looper.getMainLooper())
+            val copy = Bitmap.createBitmap(max(1, v.width / 2), max(1, v.height / 2), Bitmap.Config.ARGB_8888)
+            fun finish(ok: Boolean) {
+                if (!ok) copy.eraseColor(Color.BLACK)
+                thread { make(Bitmap.createScaledBitmap(copy, max(1, copy.width / 2), max(1, copy.height / 2), true)).let { main.post { done(it, copy) } } }
+            }
+            if (v.width <= 0 || !v.holder.surface.isValid) { finish(false); return }
+            try { PixelCopy.request(v, copy, { finish(it == PixelCopy.SUCCESS) }, main) } catch (e: IllegalArgumentException) { finish(false) }
         }
 
         private fun make(copy: Bitmap): Frost {

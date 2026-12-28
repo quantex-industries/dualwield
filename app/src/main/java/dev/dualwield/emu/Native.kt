@@ -14,6 +14,8 @@ object Native {
     external fun setButton(id: Int, down: Boolean)
     external fun setAxis(axis: Int, value: Float)
     external fun touch(window: Int, x: Float, y: Float, action: Int): Boolean
+    /** How one window shows both DS screens: see [DsLayout]. */
+    external fun setDsLayout(layout: Int, corner: Int, size: Int)
     external fun setDisplay(filter: Int, integerScale: Boolean, swap: Boolean, fill: Boolean, exact: Boolean)
     external fun setFastForward(on: Boolean)
     external fun fps(): Float

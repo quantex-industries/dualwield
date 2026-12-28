@@ -35,7 +35,8 @@ import kotlin.math.min
 /** One saved moment of a game. */
 class Save(val game: Store.Game, val slot: Int, val file: File) {
     val time = file.lastModified()
-    val label get() = "Slot $slot · ${DateUtils.getRelativeTimeSpanString(time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
+    val age get() = DateUtils.getRelativeTimeSpanString(time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+    val label get() = "Slot $slot · $age"
     /** Null if there is none, or if it is left from an older save in this slot. */
     val picture: File? = Saves.picture(file).takeIf { it.isFile && abs(it.lastModified() - time) < 20_000 }
 }

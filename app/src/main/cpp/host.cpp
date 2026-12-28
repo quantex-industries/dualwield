@@ -99,6 +99,9 @@ std::deque<std::function<void()>> commands;
 std::atomic<bool> quit{false}, finished{false}, paused{false}, fastForward{false};
 std::atomic<bool> swapScreens{false}, integerScale{false}, fillScreen{false}, exactScale{false};
 std::atomic<int> filterMode{0};
+// How one window shows both DS screens. The order matches enum DsLayout in Kotlin.
+enum DsLayout { DS_SIDE = 0, DS_STACKED = 1, DS_LARGE = 2, DS_BLEND = 3, DS_ONE = 4 };
+std::atomic<int> dsLayout{DS_SIDE}, dsCorner{0}, dsSize{1};
 std::atomic<float> measuredFps{0};
 
 std::atomic<uint32_t> buttons{0};
@@ -118,6 +121,8 @@ const retro_hw_render_context_negotiation_interface_vulkan* negotiation = nullpt
 std::atomic<double> coreFps{60};
 std::atomic<float> coreAspect{0};
 std::vector<uint32_t> convert;
+std::vector<uint32_t> lastFrame;   // of a DS game, to show another layout while the game is paused
+struct Inset { bool on = false; int big = 0; float x = 0, y = 0, w = 0, h = 0; } inset;   // relative to the big screen
 std::vector<uint8_t> romData, sramShadow;
 Clock::time_point lastPresent{};
 uint64_t frameCount = 0, shownFrames = 0;
@@ -399,6 +404,55 @@ Rect fit(float ww, float wh, float aspect, unsigned nativeW, unsigned nativeH) {
     return {std::floor((ww - w) / 2), std::floor((wh - h) / 2), std::floor(w), std::floor(h)};
 }
 
+// The largest 4:3 rectangle, whatever the Widescreen setting says: the small DS screen is never stretched.
+Rect plain(float x, float y, float ww, float wh) {
+    float w = std::min(ww, wh * 4 / 3), h = w * 3 / 4;
+    return {std::floor(x + (ww - w) / 2), std::floor(y + (wh - h) / 2), std::floor(w), std::floor(h)};
+}
+
+// Both DS screens in one window. "Swap screens" decides which one is first or big.
+void singleWindow(std::vector<Region>& out, float ww, float wh, unsigned nw, unsigned nh, Rect& touch) {
+    const Rect src[2] = {{0, 0, 1, 0.5f}, {0, 0.5f, 1, 0.5f}};
+    const float aspect = 4.f / 3;
+    const int big = swapScreens ? 1 : 0, small = 1 - big;
+    const bool lying = ww >= wh;
+    Rect dst[2];
+    int layout = dsLayout;
+    if (layout == DS_SIDE && !lying) layout = DS_STACKED;
+    if (layout == DS_ONE || layout == DS_BLEND) {
+        dst[big] = fit(ww, wh, aspect, nw, nh);
+        out.push_back({src[big], dst[big]});
+        if (layout == DS_ONE) { touch = big == 1 ? dst[1] : Rect{}; return; }
+        const Rect& b = dst[big];
+        static const float sizes[] = {0.26f, 0.34f, 0.44f};
+        const float h = std::min(b.h * sizes[std::clamp(dsSize.load(), 0, 2)], b.w * 0.6f), w = h * aspect, gap = b.h * 0.02f;
+        const int corner = dsCorner;
+        const Rect s{corner & 1 ? b.x + gap : b.x + b.w - w - gap, corner & 2 ? b.y + gap : b.y + b.h - h - gap, w, h};
+        // Drawn into the picture on the CPU, because the presenter can only copy.
+        inset = {true, big, (s.x - b.x) / b.w, (s.y - b.y) / b.h, w / b.w, h / b.h};
+        out.back().src = {0, 0, 1, 1};
+        touch = small == 1 ? s : b;
+        return;
+    }
+    if (layout == DS_LARGE && lying) {
+        float bw = fillScreen ? ww * 0.7f : std::min(wh * aspect, ww * 0.72f);
+        float sw = std::min(ww - bw, wh * 0.6f * aspect), left = std::floor((ww - bw - sw) / 2);
+        dst[big] = fit(bw, wh, aspect, nw, nh); dst[big].x += left;
+        dst[small] = plain(left + bw, 0, sw, wh);
+    } else if (layout == DS_LARGE) {
+        dst[big] = fit(ww, std::min(wh * 0.62f, ww / aspect), aspect, nw, nh);
+        dst[small] = plain(0, dst[big].y + dst[big].h, ww, wh - dst[big].y - dst[big].h);
+    } else {
+        const bool side = layout == DS_SIDE;
+        dst[big] = fit(side ? ww / 2 : ww, side ? wh : wh / 2, aspect, nw, nh);
+        dst[small] = dst[big];
+        if (side) dst[small].x += ww / 2; else dst[small].y += wh / 2;
+    }
+    out.push_back({src[big], dst[big]});
+    out.push_back({src[small], dst[small]});
+    touch = dst[1];
+}
+
 void buildLayout(std::vector<Region> (&out)[2], unsigned w, unsigned h) {
     const int main = swapScreens ? 1 : 0, other = 1 - main;
     const bool both = vk.hasWindow(0) && vk.hasWindow(1);
@@ -407,23 +461,18 @@ void buildLayout(std::vector<Region> (&out)[2], unsigned w, unsigned h) {
         const Rect top{0, 0, 1, 0.5f}, bottom{0, 0.5f, 1, 0.5f};
         const float aspect = 256.f / 192.f;
         int win;
-        Rect dst;
+        Rect dst, touch;
+        inset.on = false;
         if (both) {
             out[main].push_back({top, fit(vk.width(main), vk.height(main), aspect, w, h / 2)});
             win = other;
             dst = fit(vk.width(win), vk.height(win), aspect, w, h / 2);
         } else {
-            win = only;
-            float ww = vk.width(win), wh = vk.height(win);
-            Rect a;
-            if (ww >= wh) {
-                a = fit(ww / 2, wh, aspect, w, h / 2);
-                dst = a; dst.x += ww / 2;
-            } else {
-                a = fit(ww, wh / 2, aspect, w, h / 2);
-                dst = a; dst.y += wh / 2;
-            }
-            out[win].push_back({top, a});
+            singleWindow(out[only], vk.width(only), vk.height(only), w, h / 2, touch);
+            std::lock_guard<std::mutex> l(touchMutex);
+            touchWindow = only;
+            touchRect = touch;
+            return;
         }
         out[win].push_back({bottom, dst});
         std::lock_guard<std::mutex> l(touchMutex);
@@ -437,6 +486,78 @@ void buildLayout(std::vector<Region> (&out)[2], unsigned w, unsigned h) {
         out[only].push_back({{0, 0, 1, 1}, fit(vk.width(only), vk.height(only), aspect,
                                                pixel ? w : 0, pixel ? h : 0)});
     }
+}
+
+// Draws the small DS screen into the big one, with edges that fade out, so there is no frame between the two.
+const uint32_t* blend(const uint32_t* px, unsigned w, unsigned h, int k, unsigned& outW, unsigned& outH) {
+    static std::vector<uint32_t> canvas;
+    static std::vector<uint8_t> mask;
+    static int maskW = 0, maskH = 0;
+    const int nh = (int)h / 2, cw = (int)w * k, ch = nh * k;
+    canvas.resize((size_t)cw * ch);
+    const uint32_t* big = px + (size_t)(inset.big ? nh : 0) * w;
+    const uint32_t* small = px + (size_t)(inset.big ? 0 : nh) * w;
+    for (int y = 0; y < nh; y++) {
+        uint32_t* row = &canvas[(size_t)y * k * cw];
+        for (unsigned x = 0; x < w; x++) std::fill_n(row + x * k, k, big[(size_t)y * w + x]);
+        for (int i = 1; i < k; i++) memcpy(row + (size_t)i * cw, row, (size_t)cw * 4);
+    }
+    const int iw = std::clamp((int)(inset.w * cw), 8, cw), ih = std::clamp((int)(inset.h * ch), 8, ch);
+    const int x0 = std::clamp((int)(inset.x * cw), 0, cw - iw), y0 = std::clamp((int)(inset.y * ch), 0, ch - ih);
+    if (maskW != iw || maskH != ih) {
+        maskW = iw; maskH = ih;
+        mask.resize((size_t)iw * ih);
+        // Measured in the height of the small screen, so the fade is as wide on the sides as above, also when stretched.
+        const float ax = 4.f / 3 / iw, ay = 1.f / ih, soft = 0.17f, round = 0.22f;
+        for (int y = 0; y < ih; y++) for (int x = 0; x < iw; x++) {
+            const float qx = std::fabs((x + 0.5f) * ax - 2.f / 3) - 2.f / 3 + round, qy = std::fabs((y + 0.5f) * ay - 0.5f) - 0.5f + round;
+            const float d = std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - round;
+            const float t = std::clamp(-d / soft, 0.f, 1.f);
+            mask[(size_t)y * iw + x] = (uint8_t)(t * t * (3 - 2 * t) * 255);
+        }
+    }
+    auto mix = [](uint32_t a, uint32_t b, uint32_t t) {   // t: 0 to 256
+        const uint32_t rb = ((a & 0xff00ff) * (256 - t) + (b & 0xff00ff) * t) >> 8 & 0xff00ff;
+        const uint32_t g = ((a & 0x00ff00) * (256 - t) + (b & 0x00ff00) * t) >> 8 & 0x00ff00;
+        return rb | g;
+    };
+    const uint32_t stepX = ((uint32_t)w << 8) / iw, stepY = ((uint32_t)nh << 8) / ih;
+    for (int y = 0; y < ih; y++) {
+        const uint32_t sy = std::min(y * stepY, (uint32_t)(nh - 1) << 8);
+        const uint32_t* a = small + (size_t)(sy >> 8) * w;
+        const uint32_t* b = (int)(sy >> 8) + 1 < nh ? a + w : a;
+        uint32_t* d = &canvas[(size_t)(y0 + y) * cw + x0];
+        const uint8_t* m = &mask[(size_t)y * iw];
+        for (int x = 0; x < iw; x++) {
+            if (!m[x]) continue;
+            const uint32_t sx = std::min(x * stepX, (uint32_t)(w - 1) << 8), i = sx >> 8, j = std::min(i + 1, w - 1);
+            const uint32_t c = mix(mix(a[i], a[j], sx & 255), mix(b[i], b[j], sx & 255), sy & 255);
+            d[x] = mix(d[x], c, m[x] + (m[x] >> 7));
+        }
+    }
+    outW = cw; outH = ch;
+    return canvas.data();
+}
+
+void showSoftware(const void* data, unsigned w, unsigned h, size_t pitch, const std::vector<Region> (&regions)[2]) {
+    const Filter filter = (Filter)filterMode.load();
+    if (inset.on && pitch == (size_t)w * 4 && (vk.hasWindow(0) || vk.hasWindow(1))) {
+        unsigned cw, ch;
+        const uint32_t* px = blend((const uint32_t*)data, w, h, filter == Filter::Smooth ? 2 : 4, cw, ch);
+        vk.presentSoftware(px, cw, ch, (size_t)cw * 4, regions, Filter::Smooth, false);
+        return;
+    }
+    vk.presentSoftware(data, w, h, pitch, regions, filter, exactScale);
+}
+
+// Shows the last picture of a paused DS game again, after the layout or the window changed.
+void redraw() {
+    if (!paused || !vk.ready() || lastFrame.empty() || !lastW || !lastH) return;
+    std::vector<Region> regions[2];
+    if (!vk.hasWindow(0) && !vk.hasWindow(1)) return;
+    vk.beginFrame();
+    buildLayout(regions, lastW, lastH);
+    showSoftware(lastFrame.data(), lastW, lastH, (size_t)lastW * 4, regions);
 }
 
 void videoRefresh(const void* data, unsigned w, unsigned h, size_t pitch) {
@@ -478,7 +599,13 @@ void videoRefresh(const void* data, unsigned w, unsigned h, size_t pitch) {
         data = convert.data();
         pitch = (size_t)w * 4;
     }
-    vk.presentSoftware(data, w, h, pitch, regions, filter, exactScale);
+    if (cfg.system == NDS) {
+        lastFrame.resize((size_t)w * h);
+        for (unsigned y = 0; y < h; y++) memcpy(&lastFrame[(size_t)y * w], (const uint8_t*)data + y * pitch, (size_t)w * 4);
+        data = lastFrame.data();
+        pitch = (size_t)w * 4;
+    }
+    showSoftware(data, w, h, pitch, regions);
 }
 
 void audioSample(int16_t l, int16_t r) { int16_t s[2] = {l, r}; audio.push(s, 1); }
@@ -715,7 +842,7 @@ JNI(void, setSurface)(JNIEnv* env, jobject, jint index, jobject surface) {
     ANativeWindow* w = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     auto done = std::make_shared<std::atomic<bool>>(false);
     post([=] {
-        if (vk.ready()) vk.setWindow(index, w);
+        if (vk.ready()) { vk.setWindow(index, w); redraw(); }
         else if (w) ANativeWindow_release(w);
         *done = true;
     });
@@ -766,6 +893,14 @@ JNI(void, setDisplay)(JNIEnv*, jobject, jint filter, jboolean integer, jboolean 
     swapScreens = swap;
     fillScreen = fill;
     exactScale = exact;
+    post(redraw);
+}
+
+JNI(void, setDsLayout)(JNIEnv*, jobject, jint layout, jint corner, jint size) {
+    dsLayout = layout;
+    dsCorner = corner;
+    dsSize = size;
+    post(redraw);
 }
 
 JNI(void, setFastForward)(JNIEnv*, jobject, jboolean on) { fastForward = on; }

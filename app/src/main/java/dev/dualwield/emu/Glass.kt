@@ -288,6 +288,8 @@ private class GlassDialog(private val host: Activity, maxWidthDp: Int, private v
         val code = e.keyCode
         val down = e.action == KeyEvent.ACTION_DOWN
         when (code) {
+            // Otherwise Android goes to its home screen.
+            KeyEvent.KEYCODE_BUTTON_MODE -> { if (!down && !e.isCanceled) cancel(); return true }
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
             KeyEvent.KEYCODE_BUTTON_B -> {
                 // Act on release, and only for a press that began here: the game must not see half of it.
@@ -498,6 +500,11 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
             "handheld" -> {
                 box(2f, 6f, 22f, 18f, 4f); line(7f, 6f, 7f, 18f); line(17f, 6f, 17f, 18f); dot(4.6f, 10f, 1.1f); dot(19.4f, 14f, 1.1f)
             }
+            "friends" -> {
+                ring(9f, 8.2f, 3.4f); lines.addArc(2.8f, 14f, 15.2f, 26.4f, 180f, 180f)
+                lines.addArc(13.4f, 5f, 19.6f, 11.2f, 250f, 220f); lines.addArc(13f, 14.6f, 21.6f, 25f, 285f, 75f)
+            }
+            "home" -> { line(3.5f, 11.5f, 12f, 4f, 20.5f, 11.5f); line(6f, 9.8f, 6f, 20f, 18f, 20f, 18f, 9.8f); line(10f, 20f, 10f, 14.5f, 14f, 14.5f, 14f, 20f) }
             "shelf" -> {
                 box(3.5f, 4f, 8f, 17f, 1f); box(8f, 6.5f, 12.5f, 17f, 1f); line(14.6f, 7.2f, 18f, 6f, 21f, 15.8f, 17.6f, 17f); lines.close(); line(3f, 20.5f, 21f, 20.5f)
             }
@@ -523,7 +530,7 @@ internal class IconDrawable(private val name: String, color: Int) : Drawable() {
 
     companion object {
         private val PINS = floatArrayOf(9.5f, 14.5f)
-        val NAMES = setOf("play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
+        val NAMES = setOf("friends", "home", "play", "save", "load", "slot", "fast", "swap", "picture", "wide", "scale", "gear", "restart", "quit",
             "driver", "gamepad", "folder", "chip", "link", "info", "download", "check", "pad", "remap", "pause", "shuffle", "sound", "haptics",
             "close", "back", "next", "disc", "handheld", "shelf", "report", "share", "bin", "log")
     }
