@@ -63,9 +63,15 @@ class GameActivity : Activity() {
         override fun openParty() = showMenu("Party & chat")
         override fun closeGuide() = this@GameActivity.closeGuide()
         override fun hold(on: Boolean) { menuOpen = on; ui.post { updatePause(); hideBars() } }
-        override fun hosting() { intent.putExtra("net_session", "host") }
+        override val together get() = netGame != null
+        /** The game starts again, so that everybody begins at the same point and with the right settings. */
+        override fun hosting() {
+            startActivity(Intent(this@GameActivity, LaunchActivity::class.java).putExtra("rom", rom.path).putExtra("system", sys.id)
+                .putExtra("net_session", "host").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
     }) }
-    private var net: NetSession? = null
+    @Volatile private var net: NetSession? = null
+    private var netGame: NetGame? = null
 
     /** From any thread. */
     fun loading(done: Int, total: Int) { ui.post { loading?.shaders(done, total) } }
@@ -92,7 +98,7 @@ class GameActivity : Activity() {
         if (path == null) { finish(); return }
         rom = File(path)
         sys = Sys.valueOf(intent.getStringExtra("system")!!)
-        net = NetSession.of(intent.getStringExtra("net_session"), sys)
+        if (intent.getStringExtra("net_session") != null && sys in GameHash.TOGETHER) netGame = NetGame(this, sys) { onNativeEvent(EV_MESSAGE, it) }
         Switch.second = sys == Sys.SWITCH2
         Capture.attach(this, Store.Game(rom, sys).title)
         engine = if (sys.isSwitch) SwitchEngine(this, ::screenShape, ::onNativeEvent) else CoreEngine
@@ -141,6 +147,12 @@ class GameActivity : Activity() {
         // First run: pick up an existing battery save stored next to the game.
         if (!sram.exists() && sys != Sys.PS2 && engine.libretro) listOf("sav", "srm").map { File(rom.parentFile, "$name.$it") }
             .firstOrNull { it.isFile }?.copyTo(sram)
+
+        when {
+            sys.isSwitch -> (engine as SwitchEngine).link = netGame?.room()
+            sys == Sys.XBOX -> netGame?.xbox(File(applicationInfo.nativeLibraryDir, "libcore_${sys.core}.so"))
+            else -> net = netGame?.session()
+        }
 
         val p = Store.prefs(this)
         if (p.getBoolean("driver_trial", false)) {
@@ -604,6 +616,7 @@ class GameActivity : Activity() {
         bottom = null
         thread {
             engine.stop(6000)
+            netGame?.close()
             ui.post {
                 finishAndRemoveTask()
                 ui.postDelayed({ Process.killProcess(Process.myPid()) }, 250)

@@ -5,13 +5,7 @@ import java.util.Calendar
 import kotlin.random.Random
 
 /** Whether games of a system can be played together over the DualWield Network. The only place that decides it. */
-fun playsTogether(s: Sys): Boolean = when (s) {
-    Sys.NDS, Sys.GBA, Sys.N64 -> true
-    // Not ready yet.
-    Sys.SWITCH, Sys.SWITCH2, Sys.XBOX, Sys.PS2 -> false
-    // These run in apps of their own.
-    Sys.X360, Sys.PS4 -> false
-}
+fun playsTogether(s: Sys): Boolean = s in GameHash.TOGETHER
 
 /** What stays the same while the page is built again. Make one for each guide. */
 class PassState {

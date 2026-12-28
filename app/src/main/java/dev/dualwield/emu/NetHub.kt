@@ -23,8 +23,7 @@ interface NetLink {
 }
 
 object NetLinks {
-    /** The real service goes here: return a [NetLink] around the class Net. While it is missing the screens say so. */
-    private fun real(@Suppress("UNUSED_PARAMETER") c: Context): NetLink? = null
+    private fun real(c: Context): NetLink? = NetReal(c)
 
     /** [testLink] is null in release builds, and in debug builds unless test data was asked for. */
     fun open(c: Context): NetLink? = testLink(c) ?: real(c.applicationContext)

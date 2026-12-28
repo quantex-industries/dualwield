@@ -109,7 +109,7 @@ class SwitchEngine(private val activity: Activity, private val screen: () -> Flo
         version = GameMetadata.getVersion(game.path, false)
         Logs.add("Title $id, version $version")
         if (id.isNotEmpty()) SwitchMods.remember(id, title)
-        link?.let { if (!it.open(if (second) "eglantine" else "eden", title, id)) event(GameActivity.EV_MESSAGE, "${it.problem} The game starts without them.") }
+        link?.let { if (!it.open(if (second) "eglantine" else "eden", title, id, NetGame.WAIT)) event(GameActivity.EV_MESSAGE, "${it.problem} The game starts without them.") }
         NativeLibrary.initializeGpuDriver(libs, driverDir, driverName, "")
         lock.withLock {
             while (!stopping && surface() == null) changed.await()

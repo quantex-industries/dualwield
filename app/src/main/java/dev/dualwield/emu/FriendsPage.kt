@@ -26,7 +26,7 @@ import kotlin.concurrent.thread
 import kotlin.math.min
 
 private const val INTRO = "Friends, chat and playing together go directly from device to device. There is no account.\n\n" +
-    "If two devices can't reach each other, a public relay passes the encrypted data on.\n\n" +
+    "Public servers of the iroh project help devices find each other, and pass the encrypted data on if they can't connect directly. They see IP addresses, but never what you write or play.\n\n" +
     "Your friends see when you are online and what you play. They can also see your IP address, unless \u201cUse relays only\u201d is on. That is slower.\n\n" +
     "Messages only arrive while you are both online."
 private const val JOIN = "net_join"
@@ -51,6 +51,8 @@ interface NetHost {
     fun launch(g: Store.Game, session: String) {}
     /** Only in a game: the invite for it is on its way, so this device is the host now. */
     fun hosting() {}
+    /** This game is already one with friends. */
+    val together get() = false
 }
 
 /** The page Party & chat. [invite] is the text for other apps, or null without a game. */
@@ -96,6 +98,11 @@ class NetUi(private val host: NetHost) : NetWatcher {
     override fun changed() {
         tell()
         answer()
+        // Android shows the notification of a party only with permission. Asked once, when there is a party.
+        if (NetHub.state?.party != null && !stopped && !host.playing && android.os.Build.VERSION.SDK_INT >= 33 && !Store.prefs(a).getBoolean("asked_notify", false)) {
+            Store.prefs(a).edit().putBoolean("asked_notify", true).apply()
+            a.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 77)
+        }
         host.guide?.refresh()
         banner?.let { if (!it.valid()) dropBanner() }
     }
@@ -240,8 +247,12 @@ class NetUi(private val host: NetHost) : NetWatcher {
         return null
     }
 
-    private fun invite(g: Store.Game, to: String?) {
+    private fun invite(g: Store.Game, to: String?, sure: Boolean = false) {
         if (hashing) { toast("Still preparing the last invite"); return }
+        if (host.playing && !host.together && !sure) {
+            a.glassMessage("Start again together?", "${g.title} starts again for everybody. What you did not save in the game is lost.", "Start again", "Cancel") { invite(g, to, sure = true) }
+            return
+        }
         hashing = true
         if (g.file.length() > 256L shl 20) toast("Preparing the invite. A large game takes a while the first time.")
         val app = a.applicationContext
@@ -255,7 +266,7 @@ class NetUi(private val host: NetHost) : NetWatcher {
                 if (s?.on != true) return@runOnUiThread
                 // Starts a party if there is none.
                 NetHub.command("game_invite", "to" to to, "system" to g.system.id, "title" to NetText.text(g.title, 80), "sha" to sha)
-                if (host.playing) host.hosting() else { host.closeGuide(); host.launch(g, "host") }
+                if (host.together) Unit else if (host.playing) host.hosting() else { host.closeGuide(); host.launch(g, "host") }
             }
         }
     }

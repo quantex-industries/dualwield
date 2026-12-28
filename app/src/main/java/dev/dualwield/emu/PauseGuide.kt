@@ -447,7 +447,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     override fun line(make: (Context) -> GuideLine) {
         half = null
         val l = make(context)
-        rows += l.cells.map { x -> cell(x.view, x.key, x.act, x.turn) }
+        rows += l.cells.map { x -> cell(x.view, x.key, x.turn, x.act) }
         list.addView(l.view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(6) })
     }
 
@@ -693,7 +693,8 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         private val soft = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40101014 }
     }
 
-    private fun cell(v: View, key: String, act: () -> Unit, turn: ((Int) -> Unit)? = null): Cell {
+    private fun cell(v: View, key: String, act: () -> Unit) = cell(v, key, null, act)
+    private fun cell(v: View, key: String, turn: ((Int) -> Unit)?, act: () -> Unit): Cell {
         val cell = Cell(v, key, act, turn)
         v.isFocusable = false
         v.setOnClickListener { Feedback.give(Feedback.Kind.TAP); run(cell) }

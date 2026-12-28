@@ -51,7 +51,7 @@ class LaunchActivity : Activity() {
         } ?: error("DualWield could not open that game file.")
         val sys = Sys.byId(intent.getStringExtra("system")) ?: Sys.detectForLaunch(file)
             ?: error("DualWield could not tell which system ${file.name} is for.")
-        start(this, file.canonicalFile, sys) // /sdcard and /storage/emulated/0 are the same place
+        start(this, file.canonicalFile, sys, session = intent.getStringExtra("net_session")) // /sdcard and /storage/emulated/0 are the same place
     }
 
     companion object {
