@@ -16,6 +16,9 @@ pub const MAX_REQUEST: usize = 512;
 pub const MAX_NAME: usize = 24;
 pub const MAX_CHAT: usize = 500;
 pub const MAX_PARTY: usize = 16;
+/// A profile picture is always 128 x 128 pixels of 16 bits, without a file format, so there is nothing to decode.
+pub const AVATAR: usize = 128 * 128 * 2;
+pub const AVATAR_PARTS: usize = 4;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Game {
@@ -65,6 +68,8 @@ pub enum Msg {
     Profile { name: String, playing: Option<Playing> },
     Chat { id: u64, party: Option<String>, text: String, from: Option<String> },
     Ack { id: u64 },
+    /// Part [i] of [n] of the profile picture, base64. n = 0: there is none.
+    Avatar { i: u8, n: u8, d: String },
     PartyInvite { pid: String, game: Option<Game> },
     PartyJoin { pid: String, ready: bool },
     PartyNo { pid: String, why: String },

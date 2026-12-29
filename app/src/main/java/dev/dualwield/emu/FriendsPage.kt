@@ -25,10 +25,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.min
 
-private const val INTRO = "Friends, chat and playing together go directly from device to device. There is no account.\n\n" +
+private const val INTRO = "Friends, chat and playing together go directly from device to device. There is no password and no e-mail address.\n\n" +
+    "Your gamertag is public, so people can find you: it is kept with your friend code on a public name server of the iroh project. Only your friends get your picture.\n\n" +
     "Public servers of the iroh project help devices find each other, and pass the encrypted data on if they can't connect directly. They see IP addresses, but never what you write or play.\n\n" +
     "Your friends see when you are online and what you play. They can also see your IP address, unless \u201cUse relays only\u201d is on. That is slower.\n\n" +
     "Messages only arrive while you are both online."
+private const val NAMES = "A gamertag has 3 to 15 letters, numbers, spaces, - or _ and begins with a letter."
 private const val JOIN = "net_join"
 private const val MISSING = "DualWield Network is not part of this version yet."
 
@@ -107,7 +109,38 @@ class NetUi(private val host: NetHost) : NetWatcher {
         banner?.let { if (!it.valid()) dropBanner() }
     }
 
-    override fun failed(text: String) = toast(text)
+    override fun failed(text: String) { looking = null; toast(text) }
+
+    /** The gamertag that was typed here. The other windows of DualWield hear the answer as well. */
+    private var looking: String? = null
+
+    override fun found(f: NetFound) {
+        fun plain(s: String?) = s?.filter(Char::isLetterOrDigit)?.lowercase()
+        if (stopped || looking == null || plain(looking) != plain(f.tag)) return
+        looking = null
+        when {
+            f.code == null -> a.glassMessage("Nobody has this gamertag", "\u201C${f.tag}\u201D was not found. Check the spelling. Your friend must have chosen a gamertag, and the network must have been on lately.", "Try again", "Close") { findFriend(f.tag) }
+            f.me -> toast("That is you")
+            f.friend -> toast("You are already friends. If they removed you, remove them from your list and ask again.")
+            else -> a.glassMessage("Add ${f.tag}?", "They get a request with your name. If they accept, you see each other's games, pictures and online state, and each other's IP address unless you use relays only.\n\n" +
+                "Code ${NetCode.short(f.code)}", "Send request", "Cancel") {
+                NetHub.command("add", "code" to f.code, "tag" to f.tag)
+                toast("Request sent. It arrives when ${f.tag} is online.")
+            }
+        }
+    }
+
+    /** By gamertag. A code or a link in the same field works too. */
+    private fun findFriend(old: String = "") {
+        a.glassInput("Add a friend", "Type their gamertag", old, 300, "Find", paste = true) { t ->
+            val code = NetCode.friend(t); val tag = NetTag.clean(t)
+            when {
+                code != null -> ask(code)
+                tag == null -> a.glassMessage("That is not a gamertag", NAMES, "Try again", "Cancel") { findFriend(t.take(40)) }
+                else -> { looking = tag; NetHub.command("find", "tag" to tag); toast("Looking for $tag\u2026") }
+            }
+        }
+    }
 
     override fun invited(i: NetInvite) {
         val from = NetHub.state?.nameOf(i.from) ?: return
@@ -116,7 +149,7 @@ class NetUi(private val host: NetHost) : NetWatcher {
             { NetHub.invites.any { it.id == i.id } }, listOf("Join" to { join(i) }, "Later" to {}), ::dropBanner))
     }
 
-    override fun requested(p: NetPerson) = show(NetBanner(a, "add", "${p.name} wants to be your friend", "Answer in Party & chat", if (host.playing) null else "Y",
+    override fun requested(p: NetPerson) = show(NetBanner(a, "add", "${p.name} wants to be your friend", "Answer in the menu", if (host.playing) null else "Y",
         { NetHub.state?.requests.orEmpty().any { it.id == p.id } }, listOf("Open" to { host.openParty() }, "Later" to {}), ::dropBanner))
 
     private fun show(b: NetBanner) {
@@ -164,20 +197,37 @@ class NetUi(private val host: NetHost) : NetWatcher {
     fun party(b: GuideBuilder) {
         val s = ready(b) ?: return
         invites(b, s)
+        requests(b, s)
+        members(b, s)
+        people(b, s)
+    }
+
+    private fun requests(b: GuideBuilder, s: NetState) {
         if (s.requests.isNotEmpty()) b.heading("Friend requests")
         for (p in s.requests) {
             b.person(p.id, p.name, "Wants to be your friend", null) { b.open(requestSheet(b, p)) }
             b.buttons(p.id, MenuItem("Accept", null, "check") { NetHub.command("accept", "id" to p.id) }, MenuItem("Decline", null, "close") { NetHub.command("decline", "id" to p.id) })
         }
-        members(b, s)
+    }
+
+    private fun people(b: GuideBuilder, s: NetState, add: Boolean = true) {
         val (on, off) = s.friends.sortedBy { it.name.lowercase() }.partition { it.online }
         b.heading(if (on.isEmpty()) "Friends" else "Friends \u00B7 ${on.size} online")
         for (p in on + off) friend(b, p)
-        if (s.friends.isEmpty()) b.note("No friends here yet. Show or share your code, or enter the code of a friend.")
-        for (p in s.pending) b.person(p.id, p.name, "Asked, no answer yet", null) {
-            b.open(ask("Take back the request?", "Code ${p.name}. The request arrives when you are both online.", "Take back", b) { NetHub.command("remove", "id" to p.id); b.back() })
+        if (s.friends.isEmpty() && s.pending.isEmpty()) b.note("No friends here yet. Add one by gamertag.")
+        for (p in s.pending) b.person(p.id, p.name, "Request sent, no answer yet", null) {
+            b.open(ask("Take back the request?", "${p.name} has not answered. The request arrives when you are both online.", "Take back", b) { NetHub.command("remove", "id" to p.id); b.back() })
         }
-        b.row(MenuItem("Add a friend", null, "add") { b.open(addSheet(b)) })
+        if (add) b.row(MenuItem("Add a friend", "By gamertag", "add") { findFriend() })
+    }
+
+    /** What the Account tab opens: requests in both directions and everybody on the list. */
+    private fun friendsPage(b: GuideBuilder) = b.page("Friends") {
+        val s = ready(this) ?: return@page
+        row(MenuItem("Send a friend request", "By gamertag", "add") { findFriend() })
+        requests(this, s)
+        people(this, s, add = false)
+        row(MenuItem("Use a code or QR code", null, "share") { open(addSheet(this)) })
     }
 
     fun account(b: GuideBuilder) {
@@ -185,13 +235,33 @@ class NetUi(private val host: NetHost) : NetWatcher {
         if (s == null || !s.on) { ready(b); if (s == null) return }
         else {
             ready(b)
-            b.person("me", s.me.name, s.code?.let(NetCode::short) ?: "No code yet", null) { b.open(mySheet()) }
-            b.row(MenuItem("Your code", "Show", "share") { b.open(mySheet()) })
+            b.person("me", s.me.name, tagText(s), null) { b.open(mySheet()) }
+            val n = s.requests.size; val here = s.friends.count { it.online }
+            b.row(MenuItem("Friends", if (n == 1) "1 request" else if (n > 1) "$n requests" else if (here > 0) "$here online" else "${s.friends.size}", "friends") { friendsPage(b) })
         }
-        b.row(MenuItem("Your name", s.me.name, "remap") { askName {} })
+        b.row(MenuItem("Gamertag", s.tag ?: "Choose", "remap") { askName {} })
+        b.row(MenuItem("Profile picture", if (Pfp.mine(a) == null) "Choose" else "Change", "camera") { if (Pfp.mine(a) == null) pickPicture() else b.open(pictureSheet(b)) })
+        if (s.on) b.row(MenuItem("Your code", "Show", "share") { b.open(mySheet()) })
         relays(s) { b.row(it) }
         if (s.on) b.row(MenuItem("DualWield Network", "On", "quit") { NetHub.command("off") })
         b.note("Relays hide your IP address from friends, but are slower.")
+    }
+
+    private fun tagText(s: NetState) = when {
+        s.tag == null -> "Choose a gamertag first"
+        s.tagState == "taken" -> "Taken by someone else"
+        s.tagState == "checking" -> "Checking your gamertag\u2026"
+        else -> "Friends can find you"
+    }
+
+    private fun pickPicture() {
+        runCatching { a.startActivity(Intent(a, PfpActivity::class.java), ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()) }.onFailure { toast("Pictures can't be chosen on this device") }
+    }
+
+    private fun pictureSheet(b: GuideBuilder) = GuideSheet({ "Profile picture" }) {
+        text("Your friends see it. Everybody else only sees the first letter of your name.")
+        Pfp.mine(a)?.let { p -> view(ImageView(a).apply { setImageDrawable(RoundPicture(p)); contentDescription = "Your profile picture" }, LinearLayout.LayoutParams(a.dp(128), a.dp(128)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = a.dp(8); bottomMargin = a.dp(16) }) }
+        foot(MenuItem("Change", null, "camera") { b.back(); pickPicture() }, MenuItem("Remove", null, "bin") { Pfp.clear(a); NetHub.command("avatar"); b.back(); b.rebuild() })
     }
 
     private fun friend(b: GuideBuilder, p: NetPerson) = b.person(p.id, p.name, status(p), p.online, NetHub.unread(p.id)) { b.open(chatSheet(b, p.id)) }
@@ -208,7 +278,7 @@ class NetUi(private val host: NetHost) : NetWatcher {
         val all = NetHub.invites
         if (all.isNotEmpty()) b.heading("Invites")
         for (i in all) {
-            b.person(i.id, s.nameOf(i.from), if (i.system == null) "Invites you to a party" else "${i.title} \u00B7 ${i.system.label}", null) { join(i) }
+            b.person(i.id, s.nameOf(i.from), if (i.system == null) "Invites you to a party" else "${i.title} \u00B7 ${i.system.label}", null, who = i.from) { join(i) }
             b.buttons(i.id, MenuItem("Join", null, "play") { join(i) }, MenuItem("Decline", null, "close") { NetHub.hide(i) })
         }
     }
@@ -277,21 +347,24 @@ class NetUi(private val host: NetHost) : NetWatcher {
     private fun intro(b: GuideBuilder) = GuideSheet({ "DualWield Network" }, { "Before you turn it on" }) {
         val s = NetHub.state
         text(INTRO)
-        row(MenuItem("Your name", s?.me?.name ?: "Player", "friends") { askName {} })
+        row(MenuItem("Gamertag", s?.tag ?: "Choose", "friends") { askName {} })
         if (s != null) relays(s) { row(it) }
         foot(MenuItem("Turn on", null, "check") { NetHub.command("on"); b.back() }, MenuItem("Not now") { b.back() })
     }
 
     private fun askName(then: () -> Unit) {
-        a.glassInput("Your name", "Your friends see this name. It can have 24 characters.", NetHub.state?.me?.name ?: "Player", 24, "Save") {
-            NetHub.command("name", "name" to NetText.name(it)); then()
+        val s = NetHub.state
+        a.glassInput("Your gamertag", "Friends find you by it. $NAMES", s?.tag ?: NetTag.clean(s?.me?.name) ?: "", NetTag.MAX, "Save") { t ->
+            val tag = NetTag.clean(t)
+            if (tag == null) a.glassMessage("Choose another gamertag", NAMES, "Try again", "Cancel") { askName(then) }
+            else { NetHub.command("tag", "tag" to tag); then() }
         }
     }
 
     private fun mySheet() = GuideSheet({ "Your code" }, { NetHub.state?.me?.name }) {
         val code = NetHub.state?.code
         if (code == null) text("There is no code yet.") else code(this, code)
-        row(MenuItem("Change your name", NetHub.state?.me?.name, "remap") { askName {} })
+        row(MenuItem("Change your gamertag", NetHub.state?.tag, "remap") { askName {} })
         if (code != null) foot(MenuItem("Share", null, "share") { shareCode(code) }, MenuItem("Copy", null, "slot") { copy(code) })
     }
 

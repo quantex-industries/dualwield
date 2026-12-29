@@ -49,7 +49,7 @@ private class TestNet(private var on: Boolean, private val keep: (Boolean) -> Un
     private fun people(l: List<Pair<String, String>>, more: JSONObject.(String) -> Unit = {}) = JSONArray(l.map { (id, n) -> JSONObject().put("id", id).put("name", n).apply { more(id) } })
 
     @Synchronized override fun state(): String = JSONObject().put("test", true).put("on", on).put("status", if (on) "online" else "off").put("relayOnly", relay)
-        .put("me", JSONObject().put("id", "me").put("name", name).put("code", "DW-" + "TEST".repeat(13)))
+        .put("me", JSONObject().put("id", "me").put("name", name).put("tag", name).put("tagState", "ok").put("code", "DW-" + "TEST".repeat(13)))
         .put("friends", people(friends) { id ->
             put("online", id == "t1" || id == "t2").put("path", if (id == "t2") "relay" else "direct")
             if (id == "t1") put("game", "Test Game").put("system", "gba")
@@ -65,6 +65,8 @@ private class TestNet(private var on: Boolean, private val keep: (Boolean) -> Un
             "on" -> { on = true; keep(true) }
             "off" -> { on = false; party = null; keep(false) }
             "name" -> name = o.getString("name")
+            "tag" -> name = o.getString("tag")
+            "find" -> { val t = o.getString("tag"); clock.postDelayed({ tell(JSONObject().put("type", if (t.startsWith("No", true)) "not_found" else "found").put("tag", t).put("code", "DW-" + "FRND".repeat(13)).toString()) }, 800) }
             "relayOnly" -> relay = o.getBoolean("value")
             "accept" -> requests.firstOrNull { it.first == id }?.let { requests -= it; friends += it }
             "decline" -> { requests.removeAll { it.first == id }; invites.removeAll { it.getString("id") == id } }

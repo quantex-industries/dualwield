@@ -6,11 +6,12 @@
 //! learn each other's address.
 use crate::{
     queue::{byte_queue, ByteRx, ByteTx},
+    tag::{clean_tag, plain, Tags},
     store::{self, ChatMsg, Op, Saved, Writer},
     wire::*,
 };
 use bytes::{BufMut, Bytes, BytesMut};
-use data_encoding::{BASE32_NOPAD, HEXLOWER, HEXLOWER_PERMISSIVE};
+use data_encoding::{BASE64, BASE32_NOPAD, HEXLOWER, HEXLOWER_PERMISSIVE};
 use iroh::{
     address_lookup::{
         memory::MemoryLookup, AddrFilter, DnsAddressLookup, PkarrPublisher, PkarrResolver,
@@ -58,6 +59,9 @@ struct Peer {
     /// reliable game packets, one stream per channel and link epoch
     rel: HashMap<(u8, u32), ByteTx>,
     playing: Option<Playing>,
+    /// what has arrived of a new picture
+    pic: Vec<u8>,
+    pic_rate: Bucket,
 }
 
 #[derive(Default)]
@@ -153,6 +157,17 @@ struct Inner {
     declined: VecDeque<EndpointId>,
     playing: Option<Playing>,
 
+    /// confirmed on the name server at least once
+    tag: String,
+    want_tag: String,
+    /// "" (no tag), "checking", "ok" or "taken"
+    tag_state: &'static str,
+    asked: BTreeMap<EndpointId, String>,
+    finds: VecDeque<String>,
+    avatar: Option<Vec<u8>>,
+    /// a short number for each picture, so that the app notices a new one
+    pics: HashMap<EndpointId, String>,
+
     net: Option<Net>,
     problem: Option<String>,
     peers: HashMap<EndpointId, Peer>,
@@ -183,6 +198,7 @@ pub(crate) struct Core {
     dirty: Notify,
     wake: Notify,
     dial_now: Notify,
+    tag_now: Notify,
 }
 
 pub struct Node {
@@ -326,6 +342,9 @@ impl Core {
             pending: s.pending.iter().map(hex).collect(),
             blocked: s.blocked.iter().map(hex).collect(),
             declined: s.declined.iter().map(hex).collect(),
+            tag: s.tag.clone(),
+            want_tag: s.want_tag.clone(),
+            asked: s.asked.iter().map(|(i, n)| (hex(i), n.clone())).collect(),
         };
         s.writer.put(Op::Write(self.dir.join("net.json"), serde_json::to_vec(&saved).unwrap_or_default()));
     }
@@ -405,6 +424,7 @@ impl Core {
                     have = Some(w);
                     self.changed();
                     self.dial_now.notify_one();
+                    self.tag_now.notify_one();
                 }
                 Err(e) => {
                     self.lock().problem = Some(e);
@@ -473,6 +493,7 @@ impl Core {
             return false;
         }
         s.pending.remove(&id);
+        s.asked.remove(&id);
         s.requests.retain(|r| r.0 != id);
         s.declined.retain(|r| *r != id);
         s.blocked.remove(&id);
@@ -652,7 +673,8 @@ impl Core {
                 self.peer_gone(&mut s, id, false);
             }
             let gen = s.next();
-            s.peers.insert(id, Peer { conn: conn.clone(), gen, dialed, since: Instant::now(), tx: out, rel: HashMap::new(), playing });
+            s.peers.insert(id, Peer { conn: conn.clone(), gen, dialed, since: Instant::now(), tx: out, rel: HashMap::new(), playing, pic: vec![], pic_rate: Bucket::new(12.0) });
+            Self::send_avatar(s.avatar.as_deref(), &s.peers[&id]);
             s.dial_soon(id);
             if s.friends.get(&id) != Some(&name) {
                 s.friends.insert(id, name);
@@ -817,6 +839,39 @@ impl Core {
                     self.chat_status(s, &with, wire, "delivered");
                 }
             }
+            Msg::Avatar { i, n, d } => {
+                let Some(p) = s.peers.get_mut(&id) else { return };
+                if !p.pic_rate.take(0.2, 12.0) {
+                    return;
+                }
+                let file = store::avatar_file(&self.dir, &hex(&id));
+                if n == 0 {
+                    p.pic.clear();
+                    if s.pics.remove(&id).is_some() {
+                        let _ = std::fs::remove_file(file);
+                        self.changed();
+                    }
+                    return;
+                }
+                if i == 0 {
+                    p.pic.clear();
+                }
+                let part = AVATAR / AVATAR_PARTS;
+                let Some(b) = BASE64.decode(d.as_bytes()).ok().filter(|b| b.len() == part) else { return };
+                if n as usize != AVATAR_PARTS || p.pic.len() != i as usize * part || p.pic.len() >= AVATAR {
+                    return;
+                }
+                p.pic.extend_from_slice(&b);
+                if p.pic.len() == AVATAR {
+                    let pic = std::mem::take(&mut p.pic);
+                    let stamp = pic_stamp(&pic);
+                    // written at once, because the app reads the file as soon as it sees the new number
+                    if s.pics.get(&id) != Some(&stamp) && store::write_atomic(&file, &pic).is_ok() {
+                        s.pics.insert(id, stamp);
+                        self.changed();
+                    }
+                }
+            }
             Msg::PartyInvite { pid, game } => {
                 if valid_pid(&pid) && !my_party(s, &pid) {
                     self.add_invite(s, id, pid, game.and_then(Game::clean), false);
@@ -913,6 +968,118 @@ impl Core {
             }
             Msg::GameEnd { ch } if from_host => self.end_game(s, ch),
             _ => {}
+        }
+    }
+
+    // ---- gamertags and pictures ----
+
+    fn send_avatar(pic: Option<&[u8]>, p: &Peer) {
+        match pic {
+            Some(b) => {
+                for (i, d) in b.chunks(AVATAR / AVATAR_PARTS).enumerate() {
+                    let _ = p.tx.try_send(Msg::Avatar { i: i as u8, n: AVATAR_PARTS as u8, d: BASE64.encode(d) });
+                }
+            }
+            None => {
+                let _ = p.tx.try_send(Msg::Avatar { i: 0, n: 0, d: String::new() });
+            }
+        }
+    }
+
+    /// Looks up tags, takes the one we want, and keeps ours alive on the server.
+    async fn tagger(self: Arc<Self>) {
+        let mut wait = Duration::from_secs(3600);
+        loop {
+            let _ = tokio::time::timeout(wait, self.tag_now.notified()).await;
+            wait = Duration::from_secs(600);
+            let Some(ep) = self.lock().net.as_ref().map(|n| n.ep.clone()) else { continue };
+            let Some(tags) = Tags::new(&ep, self.local.is_some()) else { continue };
+            while let Some(tag) = { let t = self.lock().finds.pop_front(); t } {
+                match tags.find(&tag).await {
+                    Ok(Some((id, name))) => {
+                        let friend = self.lock().friends.contains_key(&id);
+                        self.event(json!({"type": "found", "tag": name, "code": code(&id), "me": id == self.me, "friend": friend}));
+                    }
+                    Ok(None) => self.event(json!({"type": "not_found", "tag": tag})),
+                    Err(()) => self.error("no_answer", "Gamertags can't be looked up right now. Check the internet connection and try again."),
+                }
+            }
+            let (want, have) = {
+                let s = self.lock();
+                (s.want_tag.clone(), s.tag.clone())
+            };
+            let new = !want.is_empty();
+            let tag = if new { want } else { have.clone() };
+            if tag.is_empty() {
+                continue;
+            }
+            let other = |r: &Option<(EndpointId, String)>| r.as_ref().is_some_and(|r| r.0 != self.me);
+            let r = match tags.find(&tag).await {
+                Ok(r) if other(&r) => Ok(false),
+                Ok(_) => match tags.put(&self.key, &tag).await {
+                    // two people may have asked for it in the same moment
+                    Ok(()) if new => {
+                        tokio::time::sleep(Duration::from_millis(if self.local.is_some() { 10 } else { 1500 })).await;
+                        tags.find(&tag).await.map(|r| !other(&r))
+                    }
+                    r => r.map(|_| true),
+                },
+                Err(()) => Err(()),
+            };
+            {
+                let mut guard = self.lock();
+                let s = &mut *guard;
+                if new && s.want_tag != tag {
+                    wait = Duration::ZERO; // changed again in the meantime
+                    continue;
+                }
+                match r {
+                    Ok(true) => {
+                        s.tag_state = "ok";
+                        if new {
+                            s.want_tag.clear();
+                            s.tag = tag.clone();
+                            self.rename(s, &tag);
+                            self.save(s);
+                        }
+                    }
+                    Ok(false) => {
+                        if new {
+                            s.want_tag.clear();
+                            // without another one the name is not ours either
+                            s.tag_state = if s.tag.is_empty() { "" } else { "ok" };
+                            let back = if s.tag.is_empty() { "Player".to_string() } else { s.tag.clone() };
+                            self.rename(s, &back);
+                            self.save(s);
+                            self.error("tag_taken", &format!("The gamertag {tag} is already taken. Choose another one."));
+                        } else if s.tag_state != "taken" {
+                            s.tag_state = "taken";
+                            self.error("tag_lost", &format!("Somebody else now uses the gamertag {tag}. Choose another one, or friends will find them instead of you."));
+                        }
+                    }
+                    Err(()) => wait = Duration::from_secs(20),
+                }
+            }
+            self.changed();
+            if new && r == Ok(true) && !have.is_empty() && plain(&have) != plain(&tag) {
+                if let Ok(Some((id, _))) = tags.find(&have).await {
+                    if id == self.me {
+                        tags.free(&have).await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn rename(&self, s: &mut Inner, name: &str) {
+        s.name = clean_name(name);
+        self.send_profile(s);
+        let (me, name) = (self.me, s.name.clone());
+        if s.hosting(&me) {
+            if let Some(p) = &mut s.party {
+                p.members.iter_mut().filter(|m| m.id == me).for_each(|m| m.name = name.clone());
+            }
+            self.send_party(s);
         }
     }
 
@@ -1548,7 +1715,7 @@ impl Core {
             .iter()
             .map(|(id, name)| {
                 let p = s.peers.get(id);
-                let mut v = json!({"id": hex(id), "name": name, "online": p.is_some()});
+                let mut v = json!({"id": hex(id), "name": name, "online": p.is_some(), "pic": s.pics.get(id)});
                 if let Some(p) = p {
                     let (path, ping) = path_of(&p.conn);
                     v["path"] = json!(path);
@@ -1574,11 +1741,11 @@ impl Core {
         let c = code(&self.me);
         json!({
             "on": s.on, "status": status,
-            "me": {"id": hex(&self.me), "name": s.name, "link": format!("dualwield://friend/{c}"), "code": c},
+            "me": {"id": hex(&self.me), "name": s.name, "tag": if s.want_tag.is_empty() { &s.tag } else { &s.want_tag }, "tagState": if s.want_tag.is_empty() { s.tag_state } else { "checking" }, "pic": s.avatar.as_deref().map(pic_stamp), "link": format!("dualwield://friend/{c}"), "code": c},
             "relayOnly": s.relay_only,
             "friends": friends,
             "requests": s.requests.iter().map(|(i, n)| json!({"id": hex(i), "name": n})).collect::<Vec<_>>(),
-            "pending": s.pending.iter().map(|i| json!({"id": hex(i), "code": code(i)})).collect::<Vec<_>>(),
+            "pending": s.pending.iter().map(|i| json!({"id": hex(i), "code": code(i), "name": s.asked.get(i)})).collect::<Vec<_>>(),
             "blocked": s.blocked.iter().map(|i| json!({"id": hex(i)})).collect::<Vec<_>>(),
             "party": party,
             "joining": s.joining.is_some(),
@@ -1619,15 +1786,33 @@ impl Core {
                 self.wake.notify_one();
             }
             "name" => {
-                s.name = clean_name(str("name"));
+                self.rename(s, str("name"));
                 self.save(s);
-                self.send_profile(s);
-                let (me, name) = (self.me, s.name.clone());
-                if s.hosting(&me) {
-                    if let Some(p) = &mut s.party {
-                        p.members.iter_mut().filter(|m| m.id == me).for_each(|m| m.name = name.clone());
-                    }
-                    self.send_party(s);
+            }
+            "tag" => {
+                let tag = clean_tag(str("tag")).ok_or("bad_tag")?;
+                if s.net.is_none() {
+                    // checked as soon as the network is on
+                    self.rename(s, &tag);
+                }
+                s.want_tag = tag;
+                self.save(s);
+                self.tag_now.notify_one();
+            }
+            "find" => {
+                let tag = clean_tag(str("tag")).ok_or("bad_tag")?;
+                if s.net.is_none() {
+                    return Err("off");
+                }
+                if s.finds.len() < 5 {
+                    s.finds.push_back(tag);
+                }
+                self.tag_now.notify_one();
+            }
+            "avatar" => {
+                s.avatar = store::load_avatar(&self.dir.join("avatar.rgb"));
+                for p in s.peers.values() {
+                    Self::send_avatar(s.avatar.as_deref(), p);
                 }
             }
             "playing" => {
@@ -1652,6 +1837,9 @@ impl Core {
                 s.blocked.remove(&id);
                 s.declined.retain(|d| *d != id);
                 s.pending.insert(id);
+                if let Some(t) = clean_tag(str("tag")) {
+                    s.asked.insert(id, t);
+                }
                 s.dial_soon(id);
                 self.save(s);
                 self.dial_now.notify_one();
@@ -1691,6 +1879,10 @@ impl Core {
                     s.writer.put(Op::Delete(store::chat_file(&self.dir, &hex(&id))));
                 }
                 s.pending.remove(&id);
+                s.asked.remove(&id);
+                if s.pics.remove(&id).is_some() {
+                    let _ = std::fs::remove_file(store::avatar_file(&self.dir, &hex(&id)));
+                }
                 s.requests.retain(|r| r.0 != id);
                 s.invites.retain(|i| i.from != id);
                 s.dials.remove(&id);
@@ -1867,6 +2059,10 @@ impl Core {
     }
 }
 
+fn pic_stamp(b: &[u8]) -> String {
+    HEXLOWER.encode(&blake3::hash(b).as_bytes()[..6])
+}
+
 /// "players" is a number: the slots 0 to players-1 are here. With a gap in the row the rest follows as "join".
 fn send_start(g: &Sess) {
     let row = (0..MAX_PARTY as u8).take_while(|n| g.players.contains(n)).count() as u8;
@@ -1958,7 +2154,7 @@ impl Drop for GameTx {
 impl Node {
     /// Loads or makes the identity and starts; the network itself only starts when it is switched on.
     pub fn new(cfg: Config) -> std::io::Result<Arc<Node>> {
-        std::fs::create_dir_all(&cfg.dir)?;
+        std::fs::create_dir_all(cfg.dir.join("avatars"))?;
         let key = store::identity(&cfg.dir)?;
         let saved: Saved = match std::fs::read(cfg.dir.join("net.json")) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
@@ -1969,12 +2165,21 @@ impl Node {
         };
         let ids = |v: &[String]| v.iter().filter_map(|i| from_hex(i)).collect::<Vec<_>>();
         let named = |v: &[(String, String)]| v.iter().filter_map(|(i, n)| Some((from_hex(i)?, clean_name(n)))).collect::<Vec<_>>();
+        let friends: BTreeMap<_, _> = named(&saved.friends).into_iter().collect();
+        let pics = friends.keys().filter_map(|i| Some((*i, pic_stamp(&store::load_avatar(&store::avatar_file(&cfg.dir, &hex(i)))?)))).collect();
         let inner = Inner {
             on: saved.on,
             name: clean_name(&saved.name),
             relay_only: saved.relay_only,
             relays: saved.relays,
-            friends: named(&saved.friends).into_iter().collect(),
+            friends,
+            pics,
+            avatar: store::load_avatar(&cfg.dir.join("avatar.rgb")),
+            tag_state: if saved.tag.is_empty() { "" } else { "ok" },
+            tag: saved.tag,
+            want_tag: saved.want_tag,
+            asked: named(&saved.asked).into_iter().collect(),
+            finds: VecDeque::new(),
             requests: named(&saved.requests),
             pending: ids(&saved.pending).into_iter().collect(),
             blocked: ids(&saved.blocked).into_iter().collect(),
@@ -2008,11 +2213,13 @@ impl Node {
             dirty: Notify::new(),
             wake: Notify::new(),
             dial_now: Notify::new(),
+            tag_now: Notify::new(),
         });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("dwnet").enable_all().build()?;
         rt.spawn(core.clone().supervise());
         rt.spawn(core.clone().dialer());
         rt.spawn(core.clone().ticker());
+        rt.spawn(core.clone().tagger());
         rt.spawn(core.clone().announcer());
         Ok(Arc::new(Node { core, rt: Mutex::new(Some(rt)), events: Mutex::new(rx) }))
     }
@@ -2027,6 +2234,7 @@ impl Node {
                 "off" => "The network is off",
                 "offline" => "This friend is offline",
                 "bad_code" => "This is not a valid friend code",
+                "bad_tag" => "A gamertag has 3 to 15 letters, numbers, spaces, - or _ and begins with a letter",
                 "own_code" => "This is your own code",
                 "already_friend" => "You are already friends",
                 "not_host" => "Only the host can do this",

@@ -22,6 +22,11 @@ pub struct Saved {
     pub pending: Vec<String>,
     pub blocked: Vec<String>,
     pub declined: Vec<String>,
+    /// our gamertag, and one that is not confirmed yet
+    pub tag: String,
+    pub want_tag: String,
+    /// people we asked by their gamertag
+    pub asked: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -119,6 +124,13 @@ pub fn identity(dir: &Path) -> std::io::Result<iroh::SecretKey> {
 
 pub fn chat_file(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("chat-{id}.jsonl"))
+}
+
+pub fn avatar_file(dir: &Path, id: &str) -> PathBuf {
+    dir.join("avatars").join(format!("{id}.rgb"))
+}
+pub fn load_avatar(p: &Path) -> Option<Vec<u8>> {
+    fs::read(p).ok().filter(|b| b.len() == crate::wire::AVATAR)
 }
 
 pub const KEEP_CHAT: usize = 500;

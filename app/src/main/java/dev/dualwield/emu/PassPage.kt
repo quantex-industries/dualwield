@@ -9,9 +9,8 @@ fun playsTogether(s: Sys): Boolean = s in GameHash.TOGETHER
 
 /** What stays the same while the page is built again. Make one for each guide. */
 class PassState {
-    internal var open: Sys? = null
-    internal var room = STEP
-    internal companion object { const val STEP = 30 }
+    internal val room = HashMap<Sys, Int>()
+    internal companion object { const val STEP = 15 }
 }
 
 /**
@@ -30,20 +29,14 @@ fun GuideBuilder.passPage(a: Activity, s: PassState, games: () -> List<Store.Gam
     }
     suggestion(a, groups.values.flatten().filter { it.file != now?.file })?.let { (g, why) ->
         heading("Play next")
-        row(MenuItem(g.title, why, "play") { play(g) })
+        game(g, why) { play(g) }
     }
-    heading("Play together")
+    // The covers themselves, not a list of consoles.
     for ((sys, list) in groups) {
-        val open = s.open == sys
-        row(MenuItem(sys.label, if (list.size == 1) "1 game" else "${list.size} games", sys.symbol()) {
-            s.open = if (open) null else sys
-            s.room = PassState.STEP
-            rebuild()
-        })
-        if (!open) continue
-        heading("${sys.label} games")
-        for (g in list.take(s.room)) row(MenuItem(g.title, if (g.file == now?.file) "Playing now" else null, "play") { play(g) })
-        if (list.size > s.room) row(MenuItem("Show more", "${list.size - s.room} left", "next") { s.room += PassState.STEP; rebuild() })
+        heading("${sys.label} \u00B7 " + if (list.size == 1) "1 game" else "${list.size} games")
+        val room = s.room[sys] ?: PassState.STEP
+        covers(list.take(room), { if (it.file == now?.file) "Playing now" else null }, play)
+        if (list.size > room) row(MenuItem("More ${sys.label} games", "${list.size - room} left", "next") { s.room[sys] = room + PassState.STEP; rebuild() })
     }
 }
 

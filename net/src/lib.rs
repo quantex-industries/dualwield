@@ -3,6 +3,7 @@
 mod node;
 mod queue;
 mod store;
+mod tag;
 mod wire;
 
 #[cfg(target_os = "android")]

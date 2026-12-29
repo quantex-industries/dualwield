@@ -572,3 +572,68 @@ fn found_by_code_alone() {
     let s = a.wait("direct", |s| s["friends"][0]["path"] == "direct");
     println!("ping {}", s["friends"][0]["ping"]);
 }
+
+#[test]
+fn gamertags() {
+    let l = MemoryLookup::new();
+    let (a, b, c) = (node(Some(&l), "").on(), node(Some(&l), "").on(), node(Some(&l), "").on());
+    a.cmd(json!({"do": "tag", "tag": "no"}));
+    a.error("bad_tag");
+    a.cmd(json!({"do": "tag", "tag": "Test Fox"}));
+    a.wait("tag", |s| s["me"]["tagState"] == "ok" && s["me"]["name"] == "Test Fox");
+    // the same letters in another spelling are the same tag
+    b.cmd(json!({"do": "tag", "tag": "test_fox"}));
+    b.error("tag_taken");
+    b.wait("no tag", |s| s["me"]["tag"] == "" && s["me"]["name"] == "Player");
+    b.cmd(json!({"do": "tag", "tag": "Owl 7"}));
+    b.wait("tag", |s| s["me"]["tagState"] == "ok");
+    c.cmd(json!({"do": "find", "tag": "nobody here"}));
+    c.event("not found", |e| e["type"] == "not_found");
+    c.cmd(json!({"do": "find", "tag": "TESTFOX"}));
+    let f = c.event("found", |e| e["type"] == "found");
+    assert_eq!((&f["tag"], f["code"].as_str().unwrap()), (&json!("Test Fox"), a.code().as_str()));
+    c.cmd(json!({"do": "add", "code": f["code"], "tag": f["tag"]}));
+    assert_eq!(c.state()["pending"][0]["name"], "Test Fox");
+    a.event("request", |e| e["type"] == "request");
+    // a new tag frees the old one
+    a.cmd(json!({"do": "tag", "tag": "Red Fox"}));
+    a.wait("new tag", |s| s["me"]["tagState"] == "ok" && s["me"]["tag"] == "Red Fox");
+    std::thread::sleep(Duration::from_millis(300));
+    b.cmd(json!({"do": "tag", "tag": "Test Fox"}));
+    b.wait("free tag", |s| s["me"]["tagState"] == "ok" && s["me"]["tag"] == "Test Fox");
+}
+
+#[test]
+fn pictures() {
+    let l = MemoryLookup::new();
+    let (a, b) = (node(Some(&l), "Ann").on(), node(Some(&l), "Bob").on());
+    let pic: Vec<u8> = (0..128 * 128 * 2).map(|i| (i * 7 / 3) as u8).collect();
+    std::fs::write(a.dir.join("avatar.rgb"), &pic).unwrap();
+    a.cmd(json!({"do": "avatar"}));
+    befriend(&a, &b);
+    b.wait("picture", |s| s["friends"][0]["pic"].is_string());
+    let file = b.dir.join("avatars").join(format!("{}.rgb", a.id()));
+    assert_eq!(std::fs::read(&file).unwrap(), pic);
+    assert_eq!(b.state()["friends"][0]["pic"], a.state()["me"]["pic"]);
+    // removed again
+    std::fs::remove_file(a.dir.join("avatar.rgb")).unwrap();
+    a.cmd(json!({"do": "avatar"}));
+    b.wait("no picture", |s| s["friends"][0]["pic"].is_null());
+    assert!(!file.exists());
+}
+
+/// Uses the real name server: cargo test -- --ignored real_name_server
+#[test]
+#[ignore]
+fn real_name_server() {
+    let (a, b) = (node(None, "").on(), node(None, "").on());
+    let tag = format!("Test {}", &a.id()[..9]);
+    a.cmd(json!({"do": "tag", "tag": tag}));
+    a.wait("tag", |s| s["me"]["tagState"] == "ok");
+    b.cmd(json!({"do": "find", "tag": tag}));
+    assert_eq!(b.event("found", |e| e["type"] == "found")["code"].as_str().unwrap(), a.code());
+    b.cmd(json!({"do": "tag", "tag": tag}));
+    b.error("tag_taken");
+    b.cmd(json!({"do": "find", "tag": format!("Nope {}", &b.id()[..9])}));
+    b.event("not found", |e| e["type"] == "not_found");
+}

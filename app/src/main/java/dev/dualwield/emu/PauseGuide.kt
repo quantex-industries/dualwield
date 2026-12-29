@@ -30,6 +30,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextClock
+import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.max
@@ -37,9 +38,9 @@ import kotlin.math.min
 
 /**
  * One section of the [PauseGuide]. [build] runs again after every change. [live]: also after news from the network.
- * [alert]: something waits there for an answer.
+ * [alert]: something waits there for an answer. [picture]: shown in place of the symbol.
  */
-class GuideTab(val name: String, val icon: String, val live: Boolean = false, val alert: () -> Boolean = { false }, val build: GuideBuilder.() -> Unit)
+class GuideTab(val name: String, val icon: String, val live: Boolean = false, val alert: () -> Boolean = { false }, val picture: () -> Bitmap? = { null }, val build: GuideBuilder.() -> Unit)
 
 /** A picture of 16:9 in the guide. [badge]: a short text in its corner, such as the length of a clip. [name] is read out. */
 class GuideTile(val badge: String?, val name: String, val load: (ImageView) -> Unit, val act: () -> Unit)
@@ -66,8 +67,10 @@ interface GuideBuilder {
     fun layouts(now: DsLayout, pick: (DsLayout) -> Unit)
     /** Pictures side by side. [large]: fewer in a line. */
     fun tiles(items: List<GuideTile>, large: Boolean = false)
-    /** Somebody. [online] is null if it does not matter. */
-    fun person(id: String, name: String, detail: String, online: Boolean?, unread: Int = 0, act: () -> Unit)
+    /** Somebody. [online] is null if it does not matter. [who]: whose picture, if [id] is not a person. */
+    fun person(id: String, name: String, detail: String, online: Boolean?, unread: Int = 0, who: String = id, act: () -> Unit)
+    /** Covers side by side. [value]: a word below the title. */
+    fun covers(games: List<Store.Game>, value: (Store.Game) -> String?, act: (Store.Game) -> Unit)
     /** Short answers beside each other. [id] keeps them apart from the same answers in other lines. */
     fun buttons(id: String, vararg items: MenuItem)
     fun open(s: GuideSheet)
@@ -149,7 +152,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         accessibilityPaneTitle = "Paused"
         pane.apply {
-            if (below) addView(status().apply { gravity = Gravity.END; setPadding(c.dp(20), c.dp(14), c.dp(20), 0) }, LinearLayout.LayoutParams(-1, -2))
+            if (below) addView(status().apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL; setPadding(c.dp(20), c.dp(14), c.dp(20), 0) }, LinearLayout.LayoutParams(-1, -2))
             addView(LinearLayout(c).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(c.dp(12), c.dp(12), c.dp(12), c.dp(if (below) 10 else 2))
@@ -186,15 +189,18 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         setPadding(context.dp(7), context.dp(5), context.dp(7), context.dp(5))
     }
 
-    /** Tiny, in the top right corner: the time, the microphone and the battery. */
+    /** Large and bold in the top right corner, like on the console: the microphone, the battery and the time. */
     private fun status() = LinearLayout(context).apply {
         val c = context
         gravity = Gravity.CENTER_VERTICAL
-        addView(TextClock(c).apply { textSize = 12f; typeface = Type.of(c, 600); setTextColor(INK); includeFontPadding = false })
+        val size = if (below) 20f else 26f
+        // Readable on any game.
+        fun shade(t: TextView) = t.setShadowLayer(6 * d, 0f, 1 * d, 0x99000000.toInt())
         // DualWield has no voice chat yet and never listens.
-        addView(ImageView(c).apply { setImageDrawable(IconDrawable("mic_off", INK)); contentDescription = "Microphone off" }, LinearLayout.LayoutParams(c.dp(15), c.dp(15)).apply { marginStart = c.dp(10) })
+        addView(ImageView(c).apply { setImageDrawable(IconDrawable("mic_off", INK)); contentDescription = "Microphone off" }, LinearLayout.LayoutParams(c.dp(size.toInt() - 2), c.dp(size.toInt() - 2)))
         val v = c.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-        if (v in 1..100) addView(c.label("$v%", 12f, 600), LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(10) })
+        if (v in 1..100) addView(c.label("$v%", size, 800).also(::shade), LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(16) })
+        addView(TextClock(c).apply { textSize = size; typeface = Type.of(c, 800); setTextColor(INK); includeFontPadding = false; shade(this) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(18) })
     }
 
     override fun header(game: Store.Game) {
@@ -373,11 +379,19 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
             h.isSelected = on
             h.background = GradientDrawable().apply { cornerRadius = 14 * d; setColor(if (on) INK else 0x14FFFFFF) }
             (h.getChildAt(0) as ImageView).apply {
-                setImageDrawable(IconDrawable(tabs[i].icon, if (on) BG else INK))
+                val pic = tabs[i].picture()
+                // A face needs more room than a symbol to be recognised.
+                val size = context.dp((if (below) 19 else 22) + if (pic != null) 8 else 0)
+                if (layoutParams.width != size) layoutParams = layoutParams.apply { width = size; height = size }
+                setImageDrawable(if (pic != null) RoundPicture(pic, if (on) BG else INK) else IconDrawable(tabs[i].icon, if (on) BG else INK))
                 val far = context.dp(14)
                 foreground = if (tabs[i].alert()) InsetDrawable(GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ACCENT) }, far, 0, 0, far) else null
             }
-            (h.getChildAt(1) as? android.widget.TextView)?.setTextColor(if (on) BG else INK)
+            (h.getChildAt(1) as? TextView)?.apply {
+                setTextColor(if (on) BG else INK)
+                // The long word has no room beside a face.
+                if (tabs[i].name == "Account") text = if (tabs[i].picture() != null) "You" else "Account"
+            }
         }
     }
 
@@ -491,13 +505,13 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         place(v, cell(v, item.label, item.action))
     }
 
-    override fun person(id: String, name: String, detail: String, online: Boolean?, unread: Int, act: () -> Unit) {
+    override fun person(id: String, name: String, detail: String, online: Boolean?, unread: Int, who: String, act: () -> Unit) {
         val c = context
         val v = LinearLayout(c).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = c.dp(if (below) 66 else 58)
             setPadding(c.dp(12), c.dp(8), c.dp(14), c.dp(8))
-            addView(Face(c, id, name, online), LinearLayout.LayoutParams(c.dp(38), c.dp(38)).apply { marginEnd = c.dp(12) })
+            addView(Face(c, who, name, online), LinearLayout.LayoutParams(c.dp(38), c.dp(38)).apply { marginEnd = c.dp(12) })
             addView(LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(c.label(name, 15f, 600, if (online == false) INK_MUTED else INK))
@@ -532,18 +546,19 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(10) })
     }
 
-    /** The first letter on a colour of its own, and a dot for online. */
+    /** The picture, or the first letter on a colour of its own, and a dot for online. */
     private class Face(c: Context, id: String, name: String, private val online: Boolean?) : View(c) {
         private val d = resources.displayMetrics.density
         private val letter = name.take(if (name.firstOrNull()?.isHighSurrogate() == true) 2 else 1).uppercase()
         private val back = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.HSVToColor(floatArrayOf((id.hashCode() and 0xFFFF) % 360f, 0.55f, if (online == false) 0.35f else 0.62f)) }
         private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = INK; textSize = 17 * d; typeface = Type.of(c, 700); textAlign = Paint.Align.CENTER }
         private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val face = NetHub.face(c, id)?.let { RoundPicture(it) }?.apply { if (online == false) alpha = 140 }
 
         override fun onDraw(c: Canvas) {
             val r = width / 2f
-            c.drawCircle(r, r, r, back)
-            c.drawText(letter, r, r - (ink.ascent() + ink.descent()) / 2, ink)
+            if (face != null) { face.setBounds(0, 0, width, height); face.draw(c) }
+            else { c.drawCircle(r, r, r, back); c.drawText(letter, r, r - (ink.ascent() + ink.descent()) / 2, ink) }
             if (online != true) return
             val at = width - 5 * d
             dot.color = 0xFF1A1C20.toInt(); c.drawCircle(at, at, 7 * d, dot)
@@ -624,6 +639,29 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         val n = (if (below) 3 else 2) - if (large) 1 else 0
         for (part in items.chunked(n)) {
             val cells = part.map { t -> cell(Tile(c, t), t.name, t.act) }
+            rows += cells
+            list.addView(LinearLayout(c).apply {
+                for (i in 0 until n) addView(cells.getOrNull(i)?.view ?: View(c), LinearLayout.LayoutParams(0, if (i < cells.size) -2 else 1, 1f).apply { if (i > 0) marginStart = c.dp(6) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(6) })
+        }
+    }
+
+    override fun covers(games: List<Store.Game>, value: (Store.Game) -> String?, act: (Store.Game) -> Unit) {
+        half = null
+        val c = context
+        val n = if (below) 5 else 3
+        for (part in games.chunked(n)) {
+            val cells = part.map { g ->
+                val v = value(g)
+                cell(LinearLayout(c).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(c.dp(6), c.dp(6), c.dp(6), c.dp(9))
+                    addView(CoverView(c, 10).apply { show(g) }, LinearLayout.LayoutParams(-1, -2))
+                    addView(c.label(g.title, 12f, 600, lines = 2).apply { gravity = Gravity.CENTER; minLines = 2; setPadding(0, c.dp(7), 0, 0) }, LinearLayout.LayoutParams(-1, -2))
+                    if (v != null) addView(c.label(v, 11f, 550, ACCENT).apply { gravity = Gravity.CENTER; setPadding(0, c.dp(3), 0, 0) }, LinearLayout.LayoutParams(-1, -2))
+                    contentDescription = listOfNotNull(g.title, v).joinToString(", ")
+                }, g.file.path) { act(g) }
+            }
             rows += cells
             list.addView(LinearLayout(c).apply {
                 for (i in 0 until n) addView(cells.getOrNull(i)?.view ?: View(c), LinearLayout.LayoutParams(0, if (i < cells.size) -2 else 1, 1f).apply { if (i > 0) marginStart = c.dp(6) })

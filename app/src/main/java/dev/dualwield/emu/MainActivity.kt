@@ -185,9 +185,15 @@ class MainActivity : Activity() {
         resumed = true
         Feedback.load(this)
         syncLower()
+        homeKey.resume()
+        if (Store.hasAccess(this) && guide == null) HomeKey.offer(this)
         refresh()
         if (iisuPending && Store.hasAccess(this)) { iisuPending = false; addToIisu() }
     }
+
+    private val homeKey by lazy { HomeKey(this) }
+
+    override fun onPause() { homeKey.pause(); super.onPause() }
 
     private val friends by lazy { NetUi(object : NetHost {
         override val activity get() = this@MainActivity
@@ -464,20 +470,30 @@ class MainActivity : Activity() {
             row(MenuItem("Play", null, "play") { closeGuide(); play(g) })
             for (s in saves[g.file].orEmpty()) row(MenuItem("Continue", s.label, "save") { closeGuide(); play(s.game, s.slot) })
             if (shown.size > 1) row(MenuItem("Surprise me", null, "shuffle") { closeGuide(); shuffle() })
-        }, GuideTab("Share", "camera") { sharePage(this@MainActivity) { closeGuide() } }, GuideTab("Account", "person", live = true) {
+        }, GuideTab("Share", "camera") { sharePage(this@MainActivity) { closeGuide() } }, GuideTab("Account", "person", live = true, alert = { NetHub.requests > 0 }, picture = { Pfp.mine(this@MainActivity) }) {
             accountPage(this@MainActivity, friends)
             row(MenuItem("All settings", null, "gear") { closeGuide(); settings(controller = true) })
             row(MenuItem("Controls", null, "remap") { closeGuide(); controlsMenu() })
         })
         val v = PauseGuide(this, false, tabs, tabs.indexOfFirst { it.name == page }) { closeGuide() }
         guide = v
+        // Lying down, the guide shows its own large clock in place of Android's bar.
+        guideBars()
         root.addView(v, FrameLayout.LayoutParams(-1, -1))
         Frost.take(this) { f -> if (guide === v) v.behind(f, null) }
     }
 
+    private fun guideBars() {
+        if (guide != null && Build.VERSION.SDK_INT >= 30 && resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) window.hideBars()
+    }
+
+    // Android brings its bar back when another window was in front.
+    override fun onWindowFocusChanged(focus: Boolean) { super.onWindowFocusChanged(focus); if (focus) guideBars() }
+
     private fun closeGuide(now: Boolean = false) {
         val v = guide ?: return
         guide = null
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(android.view.WindowInsets.Type.systemBars())
         v.leave(now) { (v.parent as? ViewGroup)?.removeView(v) }
     }
 
@@ -509,6 +525,8 @@ class MainActivity : Activity() {
             SettingsItem("stick", "Left stick as D-pad", "pad", "Auto turns it on for games that need it.", { Controls.stickDpad(this).label }) {
                 Controls.setStickDpad(this, Controls.Companion.StickDpad.entries.let { it[(Controls.stickDpad(this).ordinal + 1) % it.size] })
             },
+            SettingsItem("homekey", "Home button opens the menu", "home", "For handhelds with a home button, such as the AYN Thor. Press it twice for your home screen.", { if (HomeKey.on(this)) "On" else "Off" }) { HomeKey.setUp(this) },
+            SettingsItem("homekey2", "Android blocks the home button switch", "info", "What to do when it says \u201CRestricted setting\u201D.") { HomeKey.blocked(this) },
             SettingsItem("test", "Test buttons and sticks", "check") { testInput {} },
         )),
         SettingsCategory("picture", "Picture", "picture", 0xFFFF9A3D.toInt(), "Screen shape and sharpness", listOf(

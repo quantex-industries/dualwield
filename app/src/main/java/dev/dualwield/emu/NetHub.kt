@@ -29,7 +29,7 @@ object NetLinks {
     fun open(c: Context): NetLink? = testLink(c) ?: real(c.applicationContext)
 }
 
-class NetPerson(val id: String, val name: String, val online: Boolean = false, val game: String? = null, val system: String? = null, val relayed: Boolean = false)
+class NetPerson(val id: String, val name: String, val online: Boolean = false, val game: String? = null, val system: String? = null, val relayed: Boolean = false, val pic: String? = null)
 class NetMember(val id: String, val name: String, val ready: Boolean, val ping: Int?)
 /** [system] is null for an invite to a party without a game. */
 class NetInvite(val id: String, val from: String, val system: Sys?, val title: String, val sha: String)
@@ -43,14 +43,17 @@ class NetState private constructor(o: JSONObject) {
     /** "off", "starting", "online", "no_connection" or "error". */
     val status = o.optString("status")
     val joining = o.optBoolean("joining")
-    /** People who were asked and have not answered. Their name is not known yet, so this is their code. */
-    val pending = list(o, "pending", 100) { f, id -> NetCode.friend(f.optString("code"))?.let { NetPerson(id, NetCode.short(it)) } }
+    /** People who were asked and have not answered, with the gamertag they were found by or their code. */
+    val pending = list(o, "pending", 100) { f, id -> NetCode.friend(f.optString("code"))?.let { NetPerson(id, if (f.text("name") == null) NetCode.short(it) else NetText.name(f.optString("name"))) } }
     /** Made up by a debug build. The screens say so. */
     val test = o.optBoolean("test")
     val me = o.optJSONObject("me").let { m -> NetPerson(NetText.id(m?.optString("id")).orEmpty(), NetText.name(m?.optString("name"))) }
+    /** Our gamertag, or null. [tagState]: "checking", "ok" or "taken". */
+    val tag = NetTag.clean(o.optJSONObject("me")?.text("tag"))
+    val tagState = o.optJSONObject("me")?.optString("tagState").orEmpty()
     val code = NetCode.friend(o.optJSONObject("me")?.optString("code"))
     val friends = list(o, "friends", 500) { f, id -> NetPerson(id, NetText.name(f.optString("name")), f.optBoolean("online"),
-        NetText.text(f.text("game"), 80).ifEmpty { null }, Sys.byId(f.text("system"))?.label, f.optString("path") == "relay") }
+        NetText.text(f.text("game"), 80).ifEmpty { null }, Sys.byId(f.text("system"))?.label, f.optString("path") == "relay", NetText.id(f.text("pic"))) }
     val requests = list(o, "requests", 50) { f, id -> NetPerson(id, NetText.name(f.optString("name"))) }
     val invites = list(o, "invites", 50) { f, id ->
         val system = Sys.byId(f.text("system")); val sha = f.optString("sha").lowercase()
@@ -107,6 +110,17 @@ internal object NetText {
     }
 }
 
+/** The rules for gamertags, the same as in the network core. */
+internal object NetTag {
+    const val MAX = 15
+    private val TAG = Regex("[A-Za-z][A-Za-z0-9 _\\-]{2,14}")
+    fun clean(s: String?): String? = s?.take(100)?.trim()?.removePrefix("@")?.replace(Regex("\\s+"), " ")?.trim()
+        ?.takeIf { t -> TAG.matches(t) && t.filter(Char::isLetterOrDigit).let { it.length >= 3 && it.lowercase() !in listOf("player", "dualwield") } }
+}
+
+/** The answer to a search. [code] is null if nobody has this gamertag. */
+class NetFound(val tag: String, val code: String?, val me: Boolean, val friend: Boolean)
+
 /** Friend codes and party tickets, from the keyboard or from a link. Nothing else gets through. */
 object NetCode {
     private const val MAX = 2048
@@ -146,6 +160,7 @@ interface NetWatcher {
     fun invited(i: NetInvite) {}
     fun requested(p: NetPerson) {}
     fun failed(text: String) {}
+    fun found(f: NetFound) {}
 }
 
 /** The one place in each process that talks to the network service. Main thread only, except for the work on [line]. */
@@ -171,6 +186,11 @@ object NetHub {
     var reading: String? = null
         set(v) { field = v; if (v != null) unread.remove(v) }
 
+    /** Our own picture for "me", the one of a friend, or null. */
+    fun face(c: Context, id: String): android.graphics.Bitmap? = if (id == "me" || id == state?.me?.id) Pfp.mine(c)
+        else state?.friends?.firstOrNull { it.id == id }?.pic?.let { Pfp.of(c, id, it) }
+
+    val requests get() = state?.takeIf { it.on }?.requests?.size ?: 0
     val invites get() = state?.takeIf { it.on }?.invites.orEmpty().filter { it.id !in hidden }
     fun unread(with: String) = unread[with] ?: 0
     private fun waiting() = invites.size + (state?.takeIf { it.on }?.requests?.size ?: 0)
@@ -239,6 +259,11 @@ object NetHub {
                 // The other events are about messages of our own that arrived or did not.
                 if (with != reading && o.optJSONObject("message")?.optString("status") == "received") unread[with] = unread(with) + 1
                 load(with)
+            }
+            "found", "not_found" -> {
+                val tag = NetTag.clean(o.optString("tag")) ?: return
+                val code = if (o.optString("type") == "found") NetCode.friend(o.optString("code")) ?: return else null
+                tell { it.found(NetFound(tag, code, o.optBoolean("me"), o.optBoolean("friend"))) }
             }
             "error" -> { val t = NetText.text(o.optString("text").ifEmpty { o.optString("message") }, 200); if (t.isNotEmpty()) tell { it.failed(t) }; refresh() }
             else -> refresh()

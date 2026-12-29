@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_key">DualWield home button</string>
+    <string name="home_key_about">Lets the home button of a handheld open the menu of DualWield while DualWield is open. Press it twice quickly to go to your home screen. It only uses this one button and can\'t read your screen.</string>
+</resources>

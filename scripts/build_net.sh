@@ -30,7 +30,7 @@ for abi in "$@"; do
     cargo build --manifest-path net/Cargo.toml --locked --release --lib --target "$target" -j "${JOBS:-2}"
     out=app/src/main/jniLibs/$abi
     mkdir -p "$out"
-    cp "net/target/$target/release/libdwnet.so" "$out/libdwnet.so"
+    cp "${CARGO_TARGET_DIR:-net/target}/$target/release/libdwnet.so" "$out/libdwnet.so"
     align=$("$BIN/llvm-readelf$exe" -lW "$out/libdwnet.so" | awk '$1 == "LOAD" { print $NF }' | sort -u)
     [ "$align" = 0x4000 ] || { echo "$abi: pages are aligned to $align, not 16 KB" >&2; exit 1; }
     echo "$abi: $(stat -c %s "$out/libdwnet.so" 2>/dev/null || stat -f %z "$out/libdwnet.so") bytes"

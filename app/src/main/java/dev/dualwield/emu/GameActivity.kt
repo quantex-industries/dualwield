@@ -347,7 +347,7 @@ class GameActivity : Activity() {
             GuideTab("Party & chat", "party", live = true, alert = { NetHub.news() }) { partyPage(a, friends, "I'm playing ${Store.cleanTitle(rom.nameWithoutExtension)} (${sys.label}). Join me!") },
             GuideTab("Game", "gamepad") { gameRows(this) },
             GuideTab("Share", "camera") { sharePage(a, { bottom?.picture }) { closeGuide() } },
-            GuideTab("Account", "person", live = true) {
+            GuideTab("Account", "person", live = true, alert = { NetHub.requests > 0 }, picture = { Pfp.mine(this) }) {
                 accountPage(a, friends)
                 row(MenuItem("Controls", null, "remap") { showControls() })
                 row(MenuItem("${sys.label} settings", null, "gear") { showOptions() })
@@ -592,9 +592,13 @@ class GameActivity : Activity() {
         hideBars()
         syncBottom()
         updatePause()
+        homeKey.resume()
     }
 
+    private val homeKey by lazy { HomeKey(this) }
+
     override fun onPause() {
+        homeKey.pause()
         resumed = false
         updatePause()  // also writes the save file
         super.onPause()
