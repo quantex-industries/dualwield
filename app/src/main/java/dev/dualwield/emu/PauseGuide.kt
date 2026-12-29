@@ -128,7 +128,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
         LinearLayout(c).apply {
             gravity = Gravity.CENTER
             (if (below) 19 else 22).let { addView(ImageView(c), LinearLayout.LayoutParams(c.dp(it), c.dp(it))) }
-            if (below) addView(c.label(t.name, 13f, 600), LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(6) })
+            if (below) addView(c.label(when (t.name) { "DualWield" -> "Home"; "Party & chat" -> "Party"; else -> t.name }, 13f, 600), LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(6) })
             contentDescription = t.name
             setOnClickListener { if (i != tab) turn(i) }
             isFocusable = false

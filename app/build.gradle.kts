@@ -15,8 +15,8 @@ android {
         applicationId = "dev.dualwield.emu"
         minSdk = 29
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.1.13"
+        versionCode = 15
+        versionName = "0.1.14"
         ndk { abiFilters += abi }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
