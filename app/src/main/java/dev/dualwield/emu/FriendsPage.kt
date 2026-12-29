@@ -249,6 +249,7 @@ class NetUi(private val host: NetHost) : NetWatcher {
 
     private fun invite(g: Store.Game, to: String?, sure: Boolean = false) {
         if (hashing) { toast("Still preparing the last invite"); return }
+        if (to == null && (NetHub.state?.party?.members?.size ?: 0) < 2) { toast("Nobody else is in your party yet. Choose a friend to invite first."); return }
         if (host.playing && !host.together && !sure) {
             a.glassMessage("Start again together?", "${g.title} starts again for everybody. What you did not save in the game is lost.", "Start again", "Cancel") { invite(g, to, sure = true) }
             return

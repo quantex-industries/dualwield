@@ -138,6 +138,8 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     private val foot = LinearLayout(c).apply { gravity = Gravity.CENTER; clipChildren = false; setPadding(c.dp(14), c.dp(6), c.dp(14), c.dp(12)) }
     private val hints = LinearLayout(c)
     private val pages = ArrayList<GuideTab>()
+    /** What was chosen on the page below each of them. */
+    private val from = ArrayList<Pair<Int, Int>>()
     private val corner = status()
     private val pane = GlassPane(c, below)
 
@@ -234,6 +236,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
     private var docked: List<Cell>? = null
 
     override fun page(title: String, build: GuideBuilder.() -> Unit) {
+        from += row to col
         pages += GuideTab(title, "", build = build)
         rows.clear()
         dropSheets()
@@ -324,15 +327,15 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
 
     private fun turn(i: Int) {
         tab = (i + tabs.size) % tabs.size
-        pages.clear()
+        pages.clear(); from.clear()
         rows.clear()
         dropSheets()
         Feedback.give(Feedback.Kind.TAB)
         turned()
     }
 
-    private fun turned() {
-        row = 0; col = 0
+    private fun turned(at: Pair<Int, Int> = 0 to 0) {
+        row = at.first; col = at.second
         scroll.scrollTo(0, 0)
         rebuild()
         list.alpha = 0.2f
@@ -404,7 +407,7 @@ class PauseGuide(c: Context, private val below: Boolean, private val tabs: List<
             pages.removeAt(pages.size - 1)
             rows.clear()
             Feedback.give(Feedback.Kind.BACK)
-            turned()
+            turned(from.removeLastOrNull() ?: (0 to 0))
             return
         }
         gone.shown(false)

@@ -209,7 +209,7 @@ class GameActivity : Activity() {
     private fun syncBottom() {
         val mine = display?.displayId ?: Display.DEFAULT_DISPLAY
         val target = if (!resumed || closing) null
-            else displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull { it.displayId != mine }
+            else displays.screens().firstOrNull { it.displayId != mine }
         if (target?.displayId == bottom?.display?.displayId) return
         closeGuide(now = true)
         bottom?.dismiss()
@@ -516,6 +516,11 @@ class GameActivity : Activity() {
         // Short press: the guide. Held for 3 seconds: a clip.
         if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE && KeyEvent.KEYCODE_BUTTON_MODE in menuKeys || guide == null && e.keyCode in menuKeys)
             return HoldButton.key(this, e) { if (guide != null) closeGuide() else showMenu() }
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_START) {
+            if (guide != null) return HoldButton.key(this, e) { closeGuide() }
+            // The game gets it as well.
+            HoldButton.key(this, e) {}
+        }
         guide?.let { return it.key(e) || super.dispatchKeyEvent(e) }
         if (e.keyCode == KeyEvent.KEYCODE_BACK) {
             if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) showMenu()

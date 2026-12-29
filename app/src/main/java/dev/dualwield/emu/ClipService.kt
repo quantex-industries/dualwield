@@ -192,7 +192,7 @@ class ClipService : Service() {
                 take = t
                 parts++
                 limit()
-                screen = projection!!.createVirtualDisplay("DualWield clip", t.width, t.height, m.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, t.surface, null, null)
+                screen = projection!!.createVirtualDisplay(CLIP_SCREEN, t.width, t.height, m.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, t.surface, null, null)
                 displays.registerDisplayListener(turn, main)
                 main.postDelayed(watch, 1000)
             }.onFailure(::fail)

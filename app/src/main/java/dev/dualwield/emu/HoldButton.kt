@@ -17,7 +17,7 @@ import android.view.WindowManager
 import kotlin.math.min
 
 /**
- * The Xbox or menu button: a short press acts on release, holding it for three seconds starts or stops a clip, never both.
+ * The Xbox button and the menu button (Start, which a game gets as well): a short press acts on release, holding it for three seconds starts or stops a clip, never both.
  * One button for the whole process, whichever window has the keys. Main thread only.
  */
 object HoldButton {

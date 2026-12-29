@@ -225,7 +225,7 @@ class MainActivity : Activity() {
     private fun syncLower() {
         val mine = display?.displayId ?: Display.DEFAULT_DISPLAY
         val target = if (!resumed || oneScreen) null
-            else displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull { it.displayId != mine }
+            else displays.screens().firstOrNull { it.displayId != mine }
         if (target?.displayId != lower?.display?.displayId) {
             lower?.dismiss()
             lower = target?.let { t -> runCatching { LowerScreen(t).also { it.show() } }.getOrNull() }
@@ -342,6 +342,7 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         // Short press: the guide. Held for 3 seconds: a clip.
         if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) return HoldButton.key(this, e) { if (guide != null) closeGuide() else openGuide() }
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_START && panel == null) return HoldButton.key(this, e) { if (guide != null) closeGuide() else settings(controller = true) }
         guide?.let { return it.key(e) || super.dispatchKeyEvent(e) }
         if (friends.key(e)) return true
         panel?.let { if (it.key(e)) return true }

@@ -322,7 +322,7 @@ object Capture {
             if (host === a) return
             hide()
             val mine = @Suppress("DEPRECATION") a.windowManager.defaultDisplay.displayId
-            val other = a.getSystemService(DisplayManager::class.java).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull { it.displayId != mine }
+            val other = a.getSystemService(DisplayManager::class.java).screens().firstOrNull { it.displayId != mine }
             host = a
             if (other != null) below = runCatching { Presentation(a, other).apply {
                 val v = Dot(context)

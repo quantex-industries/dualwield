@@ -163,7 +163,7 @@ class NetService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), fixed)
         val leave = PendingIntent.getService(this, 1, Intent(this, NetService::class.java).setAction(LEAVE), fixed)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_party)
             .setContentTitle("DualWield party")
             .setContentText(if (members == 1) "Waiting for friends" else "$members players")
             .setContentIntent(open)

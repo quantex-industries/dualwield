@@ -66,7 +66,7 @@ object Picture {
     private fun lines(c: Context, s: Sys): Int {
         val m = c.getSystemService(DisplayManager::class.java)
         val lower = if (!Store.prefs(c).getBoolean("swap_${s.id}", false)) null
-            else m.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }
+            else m.screens().firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }
         val mode = (lower ?: m.getDisplay(Display.DEFAULT_DISPLAY)).mode
         return minOf(mode.physicalWidth, mode.physicalHeight)
     }
