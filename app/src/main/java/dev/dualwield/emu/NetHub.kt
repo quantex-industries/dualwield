@@ -45,6 +45,8 @@ class NetState private constructor(o: JSONObject) {
     val joining = o.optBoolean("joining")
     /** People who were asked and have not answered, with the gamertag they were found by or their code. */
     val pending = list(o, "pending", 100) { f, id -> NetCode.friend(f.optString("code"))?.let { NetPerson(id, if (f.text("name") == null) NetCode.short(it) else NetText.name(f.optString("name"))) } }
+    /** Of [pending]: "there" (it arrived), "waiting" (on the name server) or "" (on its way). */
+    val sent = o.optJSONArray("pending")?.let { l -> (0 until l.length()).mapNotNull { l.optJSONObject(it) }.associate { it.optString("id") to it.optString("at") } }.orEmpty()
     /** Made up by a debug build. The screens say so. */
     val test = o.optBoolean("test")
     val me = o.optJSONObject("me").let { m -> NetPerson(NetText.id(m?.optString("id")).orEmpty(), NetText.name(m?.optString("name"))) }

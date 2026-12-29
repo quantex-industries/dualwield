@@ -1,5 +1,7 @@
 //! Network core of DualWield: friends, presence, chat, party and the game channel, over iroh (QUIC).
 //! No servers of our own. Everything that arrives from outside is treated as hostile.
+mod log;
+mod mail;
 mod node;
 mod queue;
 mod store;

@@ -29,7 +29,7 @@ private const val INTRO = "Friends, chat and playing together go directly from d
     "Your gamertag is public, so people can find you: it is kept with your friend code on a public name server of the iroh project. Only your friends get your picture.\n\n" +
     "Public servers of the iroh project help devices find each other, and pass the encrypted data on if they can't connect directly. They see IP addresses, but never what you write or play.\n\n" +
     "Your friends see when you are online and what you play. They can also see your IP address, unless \u201cUse relays only\u201d is on. That is slower.\n\n" +
-    "Messages only arrive while you are both online."
+    "A friend request for somebody who is away waits on the name server. It is encrypted, so only they can read it.\n\nMessages only arrive while you are both online."
 private const val NAMES = "A gamertag has 3 to 15 letters, numbers, spaces, - or _ and begins with a letter."
 private const val JOIN = "net_join"
 private const val MISSING = "DualWield Network is not part of this version yet."
@@ -125,7 +125,7 @@ class NetUi(private val host: NetHost) : NetWatcher {
             else -> a.glassMessage("Add ${f.tag}?", "They get a request with your name. If they accept, you see each other's games, pictures and online state, and each other's IP address unless you use relays only.\n\n" +
                 "Code ${NetCode.short(f.code)}", "Send request", "Cancel") {
                 NetHub.command("add", "code" to f.code, "tag" to f.tag)
-                toast("Request sent. It arrives when ${f.tag} is online.")
+                toast("Sending the request to ${f.tag}")
             }
         }
     }
@@ -215,8 +215,8 @@ class NetUi(private val host: NetHost) : NetWatcher {
         b.heading(if (on.isEmpty()) "Friends" else "Friends \u00B7 ${on.size} online")
         for (p in on + off) friend(b, p)
         if (s.friends.isEmpty() && s.pending.isEmpty()) b.note("No friends here yet. Add one by gamertag.")
-        for (p in s.pending) b.person(p.id, p.name, "Request sent, no answer yet", null) {
-            b.open(ask("Take back the request?", "${p.name} has not answered. The request arrives when you are both online.", "Take back", b) { NetHub.command("remove", "id" to p.id); b.back() })
+        for (p in s.pending) b.person(p.id, p.name, when (s.sent[p.id]) { "there" -> "Request arrived. Waiting for a yes"; "waiting" -> "They get it when they open DualWield"; else -> "Sending the request\u2026" }, null) {
+            b.open(ask("Take back the request?", "${p.name} has not answered. They get the request when DualWield is open on their device and their network is on.", "Take back", b) { NetHub.command("remove", "id" to p.id); b.back() })
         }
         if (add) b.row(MenuItem("Add a friend", "By gamertag", "add") { findFriend() })
     }
@@ -376,7 +376,7 @@ class NetUi(private val host: NetHost) : NetWatcher {
 
     private fun addSheet(b: GuideBuilder) = GuideSheet({ "Add a friend" }) {
         val code = NetHub.state?.code
-        text("Your friend scans this with the camera, or opens your link. DualWield must be open on both devices.")
+        text("Your friend scans this with the camera, or opens your link. They have to accept your request.")
         if (code != null) {
             code(this, code)
             foot(MenuItem("Share link", null, "share") { shareCode(code) }, MenuItem("Copy code", null, "slot") { copy(code) })
@@ -395,7 +395,7 @@ class NetUi(private val host: NetHost) : NetWatcher {
     private fun ask(code: String) {
         if (code == NetHub.state?.code) { toast("That is your own code"); return }
         NetHub.command("add", "code" to code)
-        toast("Asking your friend. They must be online and accept.")
+        toast("Sending the request. Your friend has to accept it.")
     }
 
     private fun requestSheet(b: GuideBuilder, p: NetPerson) = GuideSheet({ p.name }, { "Wants to be your friend" }) {

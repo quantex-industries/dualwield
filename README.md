@@ -22,6 +22,7 @@ Xbox needs no BIOS. It was tested on a Pixel with free test programs, not with r
 - Guide: the Xbox button (or the menu shortcut) opens it over any game and in the library, on the lower screen if there is one. It has recent games, party and chat, the game's own menu, captures and your account, and below them notifications, DW Pass, store, search and volume.
 - Home button: on a handheld such as the AYN Thor it can open the guide as well. Turn it on under Settings > Controls > Home button opens the menu. Android only allows this through an accessibility service; this one gets no screen content, uses the home button only, and only while DualWield is in front. Press it twice quickly for your home screen.
 - Captures: hold the menu or Xbox button for 3 seconds to record a clip, and again to stop. Clips and screenshots are saved to `Movies/DualWield` and `Pictures/DualWield` and shown on the guide's Share tab. Android asks before each recording. The microphone permission is only used to record the app's own sound.
+- Store: DualWield and its own apps, and the apps it works with, such as iiSU. Packages come straight from each app's release page on GitHub, are checked against the checksum given there, and Android asks before each installation. There are no games in it.
 - DualWield Network (off until you turn it on): friends, chat, parties and game invites straight from device to device. Pick a gamertag and a profile picture; no e-mail address or password. See [Playing together](#playing-together).
 - Cover flow: with one screen, turn the device sideways to flick through your games. Settings > Library and iiSU turns it on or off, also with two screens.
 - Save states show up in the library with a picture. Pick one to continue from there.
@@ -42,6 +43,8 @@ Xbox needs no BIOS. It was tested on a Pixel with free test programs, not with r
 ## Playing together
 
 Guide > Account > Gamertag gives you a name that friends can search for; Friends on the same page shows requests, sends new ones and lists everybody. Friend codes and QR codes still work. Only friends get your profile picture.
+
+You don't have to be online at the same time to become friends. A request for somebody who is away waits on the same name server until they open DualWield. It is encrypted for them and signed by you; others can see that something waits, but not from whom. A modified app could delete it, so DualWield leaves it again if there is no answer. Chat and games still need both of you online.
 
 A gamertag is a signed record on iroh's public name server, so it is public, together with your friend code. There is no owner of names behind it: DualWield never takes a name that is in use, but a name that was not online for a while can be taken by somebody else, and a modified app could overwrite one. So when you add somebody, make sure it is them.
 

@@ -5,6 +5,7 @@
 //! members, slots and the game, and passes chat and game packets on. So members who are not friends of each other never
 //! learn each other's address.
 use crate::{
+    log, mail,
     queue::{byte_queue, ByteRx, ByteTx},
     tag::{clean_tag, plain, Tags},
     store::{self, ChatMsg, Op, Saved, Writer},
@@ -163,6 +164,12 @@ struct Inner {
     /// "" (no tag), "checking", "ok" or "taken"
     tag_state: &'static str,
     asked: BTreeMap<EndpointId, String>,
+    /// requests that arrived while both were online
+    delivered: HashSet<EndpointId>,
+    /// requests that wait on the name server: place, text and when
+    mailed: HashMap<EndpointId, (u8, String, Instant)>,
+    /// taken back, so they must not wait any longer
+    unmail: Vec<(EndpointId, u8, String)>,
     finds: VecDeque<String>,
     avatar: Option<Vec<u8>>,
     /// a short number for each picture, so that the app notices a new one
@@ -199,6 +206,7 @@ pub(crate) struct Core {
     wake: Notify,
     dial_now: Notify,
     tag_now: Notify,
+    mail_now: Notify,
 }
 
 pub struct Node {
@@ -213,6 +221,10 @@ fn hex(id: &EndpointId) -> String {
 fn from_hex(s: &str) -> Option<EndpointId> {
     let b: [u8; 32] = HEXLOWER_PERMISSIVE.decode(s.as_bytes()).ok()?.try_into().ok()?;
     EndpointId::from_bytes(&b).ok()
+}
+/// Enough to tell people apart in the log.
+fn short(id: &EndpointId) -> String {
+    hex(id)[..4].into()
 }
 fn code(id: &EndpointId) -> String {
     format!("DW-{}", BASE32_NOPAD.encode(id.as_bytes()))
@@ -425,8 +437,10 @@ impl Core {
                     self.changed();
                     self.dial_now.notify_one();
                     self.tag_now.notify_one();
+                    self.mail_now.notify_one();
                 }
                 Err(e) => {
+                    log::line(&format!("could not start: {}", log::scrub(&e)));
                     self.lock().problem = Some(e);
                     self.changed();
                     let _ = tokio::time::timeout(Duration::from_secs(10), self.wake.notified()).await;
@@ -492,8 +506,14 @@ impl Core {
         if id == self.me || s.friends.len() >= MAX_FRIENDS {
             return false;
         }
+        log::line(&format!("{} is a friend now", short(&id)));
         s.pending.remove(&id);
         s.asked.remove(&id);
+        s.delivered.remove(&id);
+        if let Some((n, text, _)) = s.mailed.remove(&id) {
+            s.unmail.push((id, n, text));
+            self.mail_now.notify_one();
+        }
         s.requests.retain(|r| r.0 != id);
         s.declined.retain(|r| *r != id);
         s.blocked.remove(&id);
@@ -545,19 +565,23 @@ impl Core {
         }
         s.requests.push((id, name.clone()));
         self.save(&s);
+        log::line(&format!("request from {}", short(&id)));
         self.event(json!({"type": "request", "id": hex(&id), "name": name}));
         self.changed();
         "ok"
     }
 
-    async fn ask(&self, ep: &Endpoint, id: EndpointId) -> Option<String> {
-        let conn = ep.connect(id, ALPN_REQUEST).await.ok()?;
+    async fn ask(&self, ep: &Endpoint, id: EndpointId) -> Result<String, String> {
+        let conn = ep.connect(id, ALPN_REQUEST).await.map_err(|e| log::scrub(&e.to_string()))?;
         let name = self.lock().name.clone();
-        let (mut tx, mut rx) = conn.open_bi().await.ok()?;
-        write_frame(&mut tx, &Request { name }).await?;
-        let r: Reply = read_frame(&mut rx, MAX_REQUEST).await?;
+        let talk = async {
+            let (mut tx, mut rx) = conn.open_bi().await.ok()?;
+            write_frame(&mut tx, &Request { name }).await?;
+            read_frame::<Reply>(&mut rx, MAX_REQUEST).await
+        };
+        let r = talk.await.ok_or("connected, but no reply")?;
         conn.close(BYE, b"");
-        Some(r.r)
+        Ok(r.r)
     }
 
     /// Starts connections to friends and people we asked. A friend who comes online calls us, so the pauses may grow.
@@ -593,13 +617,19 @@ impl Core {
     async fn dial(self: Arc<Self>, ep: Endpoint, id: EndpointId, asking: bool) {
         let limit = Duration::from_secs(20);
         if asking {
-            let r = tokio::time::timeout(limit, self.ask(&ep, id)).await.ok().flatten();
+            let r = tokio::time::timeout(limit, self.ask(&ep, id)).await.unwrap_or(Err("no answer".into()));
             let mut s = self.lock();
-            if r.as_deref() == Some("friend") && s.pending.contains(&id) {
+            log::line(&format!("request to {}: {}", short(&id), match &r { Ok(r) | Err(r) => r }));
+            if r.as_deref() == Ok("friend") && s.pending.contains(&id) {
                 self.befriend(&mut s, id, "Player");
             }
             // a delivered request still waits for a yes, which arrives as a connection from there
-            self.dialed(&mut s, id, if r.is_some() { 60 } else { 10 }, 600);
+            self.dialed(&mut s, id, if r.is_ok() { 30 } else { 5 }, if r.is_ok() { 60 } else { 20 });
+            if r.as_deref() == Ok("ok") && s.pending.contains(&id) && s.delivered.insert(id) {
+                self.changed();
+            } else if r.is_err() {
+                self.mail_now.notify_one();
+            }
             if s.friends.contains_key(&id) {
                 s.dial_soon(id); // became a friend in the meantime
                 self.dial_now.notify_one();
@@ -609,10 +639,17 @@ impl Core {
         let r = tokio::time::timeout(limit, ep.connect(id, ALPN)).await;
         match r {
             Ok(Ok(conn)) => {
-                self.dialed(&mut self.lock(), id, 3, 300);
+                self.dialed(&mut self.lock(), id, 3, 60);
                 self.run_peer(conn, true).await;
             }
-            _ => self.dialed(&mut self.lock(), id, 5, 300),
+            r => {
+                let mut s = self.lock();
+                self.dialed(&mut s, id, 5, 60);
+                // a friend who is away is normal, so this is said once
+                if s.dials.get(&id).is_some_and(|d| d.fails == 1) {
+                    log::line(&format!("friend {}: {}", short(&id), match r { Ok(Err(e)) => log::scrub(&e.to_string()), _ => "no answer".into() }));
+                }
+            }
         }
     }
     fn dialed(&self, s: &mut Inner, id: EndpointId, first: u64, most: u64) {
@@ -987,6 +1024,84 @@ impl Core {
     }
 
     /// Looks up tags, takes the one we want, and keeps ours alive on the server.
+    /// Requests between people who are not online at the same time, see mail.rs.
+    async fn mailer(self: Arc<Self>) {
+        let (every, again) = if self.local.is_some() { (Duration::from_millis(200), Duration::ZERO) } else { (Duration::from_secs(180), Duration::from_secs(12 * 3600)) };
+        let mut looked: Option<Instant> = None;
+        loop {
+            let _ = tokio::time::timeout(every.min(Duration::from_secs(20)), self.mail_now.notified()).await;
+            let Some(net) = self.lock().net.as_ref().map(|n| (n.ep.clone(), n.since)) else { continue };
+            let Some(tags) = Tags::new(&net.0, self.local.is_some()) else { continue };
+            if looked.is_none_or(|t| t < net.1 || t.elapsed() >= every) {
+                let mut heard = true;
+                for n in 0..mail::PLACES {
+                    let place = mail::place(&self.me, n);
+                    let text = match tags.get(&place).await {
+                        Ok(Some(t)) if t != mail::FREE => t,
+                        Ok(_) => continue,
+                        Err(()) => {
+                            heard = false;
+                            break;
+                        }
+                    };
+                    if let Some((id, name)) = mail::open(&self.key, &text) {
+                        // a full list has room later
+                        if id != self.me && self.take_request(id, if name.is_empty() { "Player" } else { &name }) == "busy" {
+                            continue;
+                        }
+                    }
+                    let _ = tags.set(&place, mail::FREE).await;
+                }
+                if heard {
+                    looked = Some(Instant::now());
+                }
+            }
+            let (gone, post, tag) = {
+                let mut s = self.lock();
+                let gone = std::mem::take(&mut s.unmail);
+                let post: Vec<_> = s
+                    .pending
+                    .iter()
+                    .filter(|i| !s.delivered.contains(*i) && s.dials.get(*i).is_some_and(|d| d.fails > 0))
+                    .filter(|i| s.mailed.get(*i).is_none_or(|m| !again.is_zero() && m.2.elapsed() > again))
+                    .copied()
+                    .collect();
+                (gone, post, s.tag.clone())
+            };
+            for (id, n, text) in gone {
+                let place = mail::place(&id, n);
+                if tags.get(&place).await == Ok(Some(text)) {
+                    let _ = tags.set(&place, mail::FREE).await;
+                }
+            }
+            for id in post {
+                let Some(text) = mail::seal(&self.key, &id, &tag) else { continue };
+                // the first free place, or any if there is none
+                let mut n = random_u32() as u8 % mail::PLACES;
+                for i in 0..mail::PLACES {
+                    match tags.get(&mail::place(&id, i)).await {
+                        Ok(t) if t.as_deref().is_none_or(|t| t == mail::FREE) => {
+                            n = i;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let ok = tags.set(&mail::place(&id, n), &text).await.is_ok();
+                log::line(&format!("request to {} {}", short(&id), if ok { "waits on the name server" } else { "could not be left on the name server" }));
+                if ok {
+                    let mut s = self.lock();
+                    if s.pending.contains(&id) {
+                        s.mailed.insert(id, (n, text, Instant::now()));
+                    } else {
+                        s.unmail.push((id, n, text)); // taken back in the meantime
+                    }
+                    self.changed();
+                }
+            }
+        }
+    }
+
     async fn tagger(self: Arc<Self>) {
         let mut wait = Duration::from_secs(3600);
         loop {
@@ -1686,9 +1801,15 @@ impl Core {
     /// Joins many changes into few events, and says nothing when nothing changed.
     async fn announcer(self: Arc<Self>) {
         let mut last = String::new();
+        let mut said = String::new();
         loop {
             self.dirty.notified().await;
             let now = self.state();
+            let status = serde_json::from_str::<Value>(&now).ok().and_then(|v| v["status"].as_str().map(String::from)).unwrap_or_default();
+            if status != said {
+                log::line(&format!("network: {status}"));
+                said = status;
+            }
             if now != last {
                 last = now;
                 self.event(json!({"type": "state"}));
@@ -1745,7 +1866,7 @@ impl Core {
             "relayOnly": s.relay_only,
             "friends": friends,
             "requests": s.requests.iter().map(|(i, n)| json!({"id": hex(i), "name": n})).collect::<Vec<_>>(),
-            "pending": s.pending.iter().map(|i| json!({"id": hex(i), "code": code(i), "name": s.asked.get(i)})).collect::<Vec<_>>(),
+            "pending": s.pending.iter().map(|i| json!({"id": hex(i), "code": code(i), "name": s.asked.get(i), "at": if s.delivered.contains(i) { "there" } else if s.mailed.contains_key(i) { "waiting" } else { "" }})).collect::<Vec<_>>(),
             "blocked": s.blocked.iter().map(|i| json!({"id": hex(i)})).collect::<Vec<_>>(),
             "party": party,
             "joining": s.joining.is_some(),
@@ -1840,6 +1961,8 @@ impl Core {
                 if let Some(t) = clean_tag(str("tag")) {
                     s.asked.insert(id, t);
                 }
+                s.delivered.remove(&id);
+                s.mailed.remove(&id);
                 s.dial_soon(id);
                 self.save(s);
                 self.dial_now.notify_one();
@@ -1880,6 +2003,11 @@ impl Core {
                 }
                 s.pending.remove(&id);
                 s.asked.remove(&id);
+                s.delivered.remove(&id);
+                if let Some((n, text, _)) = s.mailed.remove(&id) {
+                    s.unmail.push((id, n, text));
+                    self.mail_now.notify_one();
+                }
                 if s.pics.remove(&id).is_some() {
                     let _ = std::fs::remove_file(store::avatar_file(&self.dir, &hex(&id)));
                 }
@@ -2156,6 +2284,10 @@ impl Node {
     pub fn new(cfg: Config) -> std::io::Result<Arc<Node>> {
         std::fs::create_dir_all(cfg.dir.join("avatars"))?;
         let key = store::identity(&cfg.dir)?;
+        if cfg.local.is_none() {
+            log::start(cfg.dir.join("net.log"));
+            log::line("started");
+        }
         let saved: Saved = match std::fs::read(cfg.dir.join("net.json")) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
                 let _ = std::fs::rename(cfg.dir.join("net.json"), cfg.dir.join("net.damaged"));
@@ -2179,6 +2311,9 @@ impl Node {
             tag: saved.tag,
             want_tag: saved.want_tag,
             asked: named(&saved.asked).into_iter().collect(),
+            delivered: HashSet::new(),
+            mailed: HashMap::new(),
+            unmail: vec![],
             finds: VecDeque::new(),
             requests: named(&saved.requests),
             pending: ids(&saved.pending).into_iter().collect(),
@@ -2214,12 +2349,14 @@ impl Node {
             wake: Notify::new(),
             dial_now: Notify::new(),
             tag_now: Notify::new(),
+            mail_now: Notify::new(),
         });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("dwnet").enable_all().build()?;
         rt.spawn(core.clone().supervise());
         rt.spawn(core.clone().dialer());
         rt.spawn(core.clone().ticker());
         rt.spawn(core.clone().tagger());
+        rt.spawn(core.clone().mailer());
         rt.spawn(core.clone().announcer());
         Ok(Arc::new(Node { core, rt: Mutex::new(Some(rt)), events: Mutex::new(rx) }))
     }

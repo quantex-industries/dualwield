@@ -19,7 +19,7 @@ object External {
 
     /** Thrown when no app for the console is installed, so that the library can offer its page. */
     class Missing(val app: App, console: String) :
-        Exception("$console games run in ${app.name}, a separate app. Install it from its own page, set it up once, and start the game here again.")
+        Exception("$console games run in ${app.name}, a separate app. Get it from the Store, set it up once, and start the game here again.")
 
     val apps = mapOf(
         // Only while DualWield comes without the newer Switch engine.

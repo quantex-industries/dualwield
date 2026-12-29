@@ -69,6 +69,9 @@ object Report {
             appendLine("DualWield ${Update.version(c)}")
             appendLine(setup.filter { "AXIS_" !in it && !it.startsWith("Setting controls") && it.isNotBlank() }.joinToString("\n") { it.take(300) })
             if (crash.isNotEmpty()) appendLine("\n== Crash ==\n${crash.joinToString("\n") { it.take(300) }}")
+            // Without names, codes or addresses.
+            val net = File(c.filesDir, "net/net.log")
+            if (net.isFile) appendLine("\n== Network ==\n${net.readLines().takeLast(60).joinToString("\n")}")
             if (engine.isNotEmpty()) appendLine("\n== Engine ==\n${engine.joinToString("\n")}")
             if (events.isNotEmpty()) appendLine("\n== Last game ==\n${(events.take(40) + events.drop(40).takeLast(260)).joinToString("\n") { it.take(300) }}")
         }

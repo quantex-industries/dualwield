@@ -11,6 +11,7 @@
 ## What outside servers see
 iroh's public servers: the DNS/pkarr server learns the public key, the relay of a device and who looks up whom; the relay learns
 IP addresses, times and amounts, never content (end-to-end encrypted). Only the relay address is published, never an IP address.
+Requests to somebody who is offline wait there too, in four places per receiver (`src/mail.rs`), encrypted and signed.
 Friends see each other's IP address, except with "relays only". The public relays are free but meant for development and hobby use, are
 rate limited, come without any guarantee and officially support only the newest iroh. With command `relays` the app can use others;
 `iroh-relay` can be self-hosted.

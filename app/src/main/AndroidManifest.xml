@@ -110,6 +110,7 @@
 
         <!-- Android reports here how an update went. -->
         <receiver android:name=".InstallReceiver" android:exported="false" />
+        <receiver android:name=".ShopReceiver" android:exported="false" />
 
         <!-- Only reachable through the share sheet, for the one log file the user shares. -->
         <provider android:name=".LogProvider" android:authorities="${applicationId}.logs"

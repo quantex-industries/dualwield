@@ -442,7 +442,7 @@ class MainActivity : Activity() {
         panel?.close(now = true)
         thread { runCatching { LaunchActivity.start(this, g.file, g.system, slot, session) }.onFailure { e -> runOnUiThread {
             if (e is External.Missing) glassMenu(e.app.name, listOf(
-                MenuItem("Open its page", null, "link") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.app.page))) },
+                MenuItem("Show it in the Store", null, "store") { showApp(g.system) },
                 MenuItem("Cancel", null, null) {}), e.message)
             else message("Cannot start this game", e.message ?: "")
         } } }
@@ -451,6 +451,13 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ settings
 
     private var guide: PauseGuide? = null
+
+    /** The app that plays the games of [s], in the Store. */
+    private fun showApp(s: Sys) {
+        val app = Shop.of(this, s) ?: return
+        openGuide("DualWield")
+        guide?.let { g -> g.page("Store") { storePage(this@MainActivity, { closeGuide(); checkUpdate() }, { d -> closeGuide(); chooseDriver(d) }) }; g.open(g.appSheet(this, app, true, null)) }
+    }
 
     /** The same guide as in a game, for the Xbox button. */
     private fun openGuide(page: String? = null) {
@@ -589,8 +596,8 @@ class MainActivity : Activity() {
     /** A system whose games open in an app of its own. */
     private fun appItem(s: Sys): SettingsItem {
         val app = External.apps.getValue(s)
-        return SettingsItem("app-${s.id}", app.name, "link", "Plays ${s.label} games. Tap to open its page.", { if (External.installed(this, s) != null) "Installed" else "Not installed" }) {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.page)))
+        return SettingsItem("app-${s.id}", app.name, "link", "Plays ${s.label} games. Tap to see it in the Store.", { if (External.installed(this, s) != null) "Installed" else "Not installed" }) {
+            showApp(s)
         }
     }
 

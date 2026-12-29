@@ -73,21 +73,20 @@ impl Tags {
     }
     /// Err: no answer, so nothing is known.
     pub async fn find(&self, tag: &str) -> Result<Option<(EndpointId, String)>, ()> {
-        let text = match &self.0 {
-            None => LOCAL.lock().unwrap().get_or_insert_default().get(&plain(tag)).cloned(),
-            Some(c) => match tokio::time::timeout(WAIT, c.resolve(key(tag).public())).await {
-                Err(_) => return Err(()),
-                Ok(Ok(p)) => EndpointInfo::from_pkarr_signed_packet(&p).ok().and_then(|i| i.user_data().map(|u| u.to_string())),
-                // the server answers 404 for a name that nobody has
-                Ok(Err(e)) => {
-                    if !missing(&e) {
-                        return Err(());
-                    }
-                    None
-                }
-            },
+        Ok(self.get(&key(tag)).await?.and_then(|t| read(tag, &t)))
+    }
+    /// The text under any key, for mail.rs as well.
+    pub async fn get(&self, k: &SecretKey) -> Result<Option<String>, ()> {
+        let Some(c) = &self.0 else {
+            return Ok(LOCAL.lock().unwrap().get_or_insert_default().get(&k.public().to_string()).cloned());
         };
-        Ok(text.and_then(|t| read(tag, &t)))
+        match tokio::time::timeout(WAIT, c.resolve(k.public())).await {
+            Err(_) => Err(()),
+            Ok(Ok(p)) => Ok(EndpointInfo::from_pkarr_signed_packet(&p).ok().and_then(|i| i.user_data().map(|u| u.to_string()))),
+            // the server answers 404 for a name that nobody has
+            Ok(Err(e)) if missing(&e) => Ok(None),
+            Ok(Err(_)) => Err(()),
+        }
     }
     pub async fn put(&self, me: &SecretKey, tag: &str) -> Result<(), ()> {
         self.write(tag, &record(me, tag)).await
@@ -96,13 +95,15 @@ impl Tags {
         let _ = self.write(tag, "1|free").await;
     }
     async fn write(&self, tag: &str, text: &str) -> Result<(), ()> {
+        self.set(&key(tag), text).await
+    }
+    pub async fn set(&self, k: &SecretKey, text: &str) -> Result<(), ()> {
         let Some(c) = &self.0 else {
-            LOCAL.lock().unwrap().get_or_insert_default().insert(plain(tag), text.into());
+            LOCAL.lock().unwrap().get_or_insert_default().insert(k.public().to_string(), text.into());
             return Ok(());
         };
-        let k = key(tag);
         let data: UserData = text.parse().map_err(|_| ())?;
-        let p = EndpointInfo::new(k.public()).with_user_data(Some(data)).to_pkarr_signed_packet(&k, 60).map_err(|_| ())?;
+        let p = EndpointInfo::new(k.public()).with_user_data(Some(data)).to_pkarr_signed_packet(k, 60).map_err(|_| ())?;
         matches!(tokio::time::timeout(WAIT, c.publish(&p)).await, Ok(Ok(()))).then_some(()).ok_or(())
     }
 }

@@ -637,3 +637,43 @@ fn real_name_server() {
     b.cmd(json!({"do": "find", "tag": format!("Nope {}", &b.id()[..9])}));
     b.event("not found", |e| e["type"] == "not_found");
 }
+
+/// The two are never online at the same time until the request was answered.
+fn asked_while_away(l: Option<&MemoryLookup>) {
+    let b = node(l, "Bob").on();
+    b.wait("online", |s| s["status"] == "online");
+    b.cmd(json!({"do": "off"}));
+    b.wait("off", |s| s["status"] == "off");
+    let a = node(l, "Ann").on();
+    a.wait("online", |s| s["status"] == "online");
+    a.cmd(json!({"do": "add", "code": b.code()}));
+    a.wait("request left", |s| s["pending"][0]["at"] == "waiting");
+    a.cmd(json!({"do": "off"}));
+    a.wait("off", |s| s["status"] == "off");
+    b.cmd(json!({"do": "on"}));
+    let id = a.id();
+    b.wait("request", |s| s["requests"][0]["id"] == id.as_str());
+    b.cmd(json!({"do": "accept", "id": id}));
+    a.cmd(json!({"do": "on"}));
+    a.online(&b);
+    b.online(&a);
+}
+#[test]
+fn request_waits() {
+    let l = MemoryLookup::new();
+    asked_while_away(Some(&l));
+    // taken back before anybody saw it
+    let (a, b) = (node(Some(&l), "Ann").on(), node(Some(&l), "Bob"));
+    a.cmd(json!({"do": "add", "code": b.code()}));
+    a.wait("request left", |s| s["pending"][0]["at"] == "waiting");
+    a.cmd(json!({"do": "remove", "id": b.code()}));
+    std::thread::sleep(Duration::from_millis(600));
+    let b = b.on();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(b.state()["requests"], json!([]));
+}
+#[test]
+#[ignore = "uses the internet and iroh's public servers"]
+fn request_waits_on_the_real_server() {
+    asked_while_away(None);
+}

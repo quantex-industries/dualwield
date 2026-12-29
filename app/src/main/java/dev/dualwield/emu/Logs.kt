@@ -92,6 +92,8 @@ object Logs {
                 w.write("===== Now =====\n${setup(a)}")
                 val games = dir.listFiles { f -> f.name.startsWith("game-") }?.sortedByDescending { it.name }.orEmpty()
                 for (g in games.take(3)) w.write("\n===== ${g.name} =====\n${g.readText()}")
+                val net = File(a.filesDir, "net/net.log")
+                if (net.isFile) w.write("\n===== Network =====\n${net.readText()}")
                 w.write("\n===== System log =====\n${systemLog()}")
             }
         }
